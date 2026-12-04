@@ -508,7 +508,10 @@ function reset() {
 export { setupRepo, adoptRepo, factoryWorktree, setupEffort, orchestratorBrief, renderBrief, isTrusted, launchPrompt, PASS_CRITERIA };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const cmd = process.argv[2] || 'start';
+  // `npm run dry-run --restart` (no space after --) hands the flag to npm, which passes it on only as
+  // npm_config_<name>; accept that form too instead of silently starting a new run.
+  const npmFlag = ['restart', 'check', 'reset'].find((c) => process.env[`npm_config_${c}`]);
+  const cmd = (process.argv[2] || npmFlag || 'start').replace(/^--/, '');
   const commands = { start, check, restart, reset };
   if (!commands[cmd]) die(`usage: npm run dry-run [-- start | check | restart | reset]\n\n${PASS_CRITERIA}`, 2);
   try {
