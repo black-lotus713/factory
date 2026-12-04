@@ -17,7 +17,9 @@
 //   5. Trust (spike T1: ~/.claude.json, fails closed), then `claude --bg ...` from the main checkout, with the brief
 //      as a file and no quotes in the prompt. --print does 1-4 and prints the launch command instead (no session).
 //      After the launch the orchestrator is registered for the heartbeat hook (tools/heartbeat.mjs register: its
-//      name, status dir and the printed id; D57), since a `claude --bg` session gets no FACTORY_* env.
+//      name, status dir and the printed id; D57), since a `claude --bg` session gets no FACTORY_* env. Then it is
+//      checked in `claude agents --json --all` (tools/agents.mjs; D69): listed blocked (status waiting or state
+//      blocked) or never alive => LAUNCH_BLOCKED / LAUNCH_NOT_ALIVE (the id stays recorded; nothing is retried).
 // Warnings (never refusals): the repo's installed .claude/skills/orchestrate/SKILL.md differs from this factory's
 // rendering (diff shown; D42), and the gate holds factory/install commits (tools/check-gate.mjs; an ALERT, D43).
 //
@@ -38,6 +40,7 @@ import { renderSkill, SKILL_PATH } from './install.mjs';
 import { checkGate, alertText } from './check-gate.mjs';
 import { register as registerHeartbeat } from './heartbeat.mjs';
 import { getHold, holdActive } from './usage-limit.mjs';
+import { checkSession } from './agents.mjs';
 
 /** The base factory: FACTORY_DIR if set, else the folder this script lives in (C:\factory). */
 export const factoryDir = () => path.resolve(process.env.FACTORY_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -472,6 +475,13 @@ ${trustInstructionsFor(untrustedFolders([prep.repo, prep.effortDir, path.join(pr
   const st = readFileSync(prep.state, 'utf8');
   writeFileSync(prep.state, st.replace(/^orchestrator_id:.*$/m, `orchestrator_id: ${id}`), 'utf8');
   await registerOrchestrator(prep, id);
+  // Right after the launch (D69): a session waiting in a tool or a picker hears nobody; report it, never retry.
+  const chk = (prep.checkSession || checkSession)(id, { name: prep.name });
+  if (!chk.ok) {
+    throw codedError(chk.health === 'blocked' ? 'LAUNCH_BLOCKED' : 'LAUNCH_NOT_ALIVE',
+      `orchestrator ${prep.name} (${id}) was launched and recorded, but claude agents --json --all shows it ${chk.health}: ${chk.reason}. Look at it: claude attach ${prep.name}`,
+      { id, check: chk });
+  }
   return id;
 }
 

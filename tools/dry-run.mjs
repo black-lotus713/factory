@@ -339,6 +339,10 @@ async function launchOrchestrator(orchName, replaces) {
     log(`heartbeat registration failed (${err.message}); ${orchName} runs without heartbeats`);
   }
   log(`orchestrator ${orchName} launched: id ${id}`);
+  // Right after the launch (D69): blocked (status waiting / state blocked) or never alive is a failed launch.
+  const { checkSession } = await tool('agents.mjs');
+  const chk = checkSession(id, { name: orchName });
+  if (!chk.ok) die(`${orchName} (${id}) is ${chk.health} in claude agents --json --all: ${chk.reason}. Look at it: claude attach ${orchName}`);
   return id;
 }
 
