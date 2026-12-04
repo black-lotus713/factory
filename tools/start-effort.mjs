@@ -37,6 +37,7 @@ import {
 import { renderSkill, SKILL_PATH } from './install.mjs';
 import { checkGate, alertText } from './check-gate.mjs';
 import { register as registerHeartbeat } from './heartbeat.mjs';
+import { getHold, holdActive } from './usage-limit.mjs';
 
 /** The base factory: FACTORY_DIR if set, else the folder this script lives in (C:\factory). */
 export const factoryDir = () => path.resolve(process.env.FACTORY_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -438,8 +439,22 @@ export async function registerOrchestrator(prep, id) {
   }
 }
 
+/**
+ * Refuse (USAGE_HOLD) while a usage-limit hold is active (tools/usage-limit.mjs; D67): a launch would stop at once.
+ * --print still works. Returns nothing when there is no active hold.
+ */
+export function assertNoUsageHold({ home, now = new Date() } = {}) {
+  const hold = getHold({ home });
+  if (!holdActive(now, { hold })) return;
+  const when = hold.resets_at ? `resets at ${hold.resets_at}` : 'reset time unknown (the watchdog clears it when a probe resume works)';
+  throw codedError('USAGE_HOLD', `the account hit a usage limit (${hold.kind || 'usage'}; ${when}); every session is stopped until then. `
+    + `Start the effort after the reset (--print still works). Hold file: ${path.join(factoryHome(home), 'machine', 'usage-hold.json')}`,
+  { resets_at: hold.resets_at ?? null });
+}
+
 /** Step 5: launch the prepared orchestrator. Fails closed on trust; records the id in state.md and the heartbeat registry. Resolves to the id. */
 export async function launchOrchestrator(prep) {
+  assertNoUsageHold({ home: prep.home });
   // Never without an approved authority file (D41): re-checked from disk, not only from prep.
   const current = loadAuthority(prep.effortDir);
   if (!prep.approved || prep.draft || !current?.approved || current.path !== prep.authority || loadAuthorityDraft(prep.effortDir)) {
@@ -489,12 +504,15 @@ const USAGE = `usage:
     authority. --approved-by patrick (default) or patrick-direct; nothing else.
     Warns (never refuses) when the repo's installed orchestrate skill differs from this factory's, and ALERTs when
     the gate holds factory/install commits (tools/check-gate.mjs).
+    Refuses (USAGE_HOLD) while a usage-limit hold is active (tools/usage-limit.mjs); --print still works.
     Launching starts a real background session (costs money).`;
 
 async function main(argv) {
   const { pos, flags } = parseArgs(argv);
   const str = (k) => (typeof flags[k] === 'string' ? flags[k] : undefined);
   if (!pos[0] || !str('effort')) { console.error(USAGE); return pos.length || Object.keys(flags).length ? 2 : 0; }
+  // Before anything is written or approved: no launch during a usage-limit hold (D67). --print still works.
+  if (flags.print !== true) assertNoUsageHold({ home: str('home') });
   let grants;
   if (str('grants-file')) grants = JSON.parse(readFileSync(str('grants-file'), 'utf8'));
   else if (str('grants')) grants = JSON.parse(str('grants'));
