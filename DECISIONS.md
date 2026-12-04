@@ -71,3 +71,6 @@ In the throwaway sample repo only (`factory dry-run <dry-run@factory.invalid>`),
 
 ## D24: Effort-scoped bindings expire in classify itself
 `profile.classify(profile, action, { effort })`: a binding tagged `effort: <name>` grants only when `effort` equals it; with no effort given it never grants (the action holds unless something else matches). patrick_only and denied entries narrow, so they apply whatever their effort tag. `growth.classifyFor` now delegates to it; `renderAuthority` lists only bindings that apply to its effort; the CLI takes `--effort` and briefs/core.md passes `--effort {{effort}}`. Supersedes the "(plain `profile.classify` does not)" note in the growth entry.
+
+## D25: Patrick's answers on authority questions (2026-12-03)
+Base-text actions (B push own branch, C routine forge writes, D gate merge) count as mapped without profile bindings. J stays Patrick-only by default. Approving an answer approves the profile/authority versions rendered from it (no second approval). N is granted per effort. Committing `.factory\` still open.
