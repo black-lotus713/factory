@@ -28,7 +28,23 @@ session holds and asks; it never guesses a category.
 A profile lists this repo's concrete K, L and M actions under `patrick_only` so sessions recognise them; a
 binding, a role grant or an authority grant naming K, L or M fails validation.
 
+## Repo categories
+
+A working repo may have its own categories beyond A-N: an additive layer in its profile
+(`categories: [{ id, name, description, decision, created_at }]`), never a change to this list.
+
+- **Only Patrick creates one**, by an explicit answer that carries the definition
+  (`new_category: { id, name, description }`, with the answer's `category` set to that id). Tuning and growth
+  never invent one; an answer naming an undeclared category without a definition gets a follow-up.
+- **Ids:** one or two letters from O to Z (O, P, ... Z, then OO, OP, ... ZZ), never a base letter.
+- **Always grantable**, like A-J and N: a binding, role grant or authority grant may name it. It is never
+  Patrick-only and never a sub-scope or alias of K, L or M; those actions stay Patrick-only and go to
+  `patrick_only` whatever category an answer names.
+- A binding or grant naming a category that is neither a base letter nor declared by the profile fails
+  validation; an action bound to one holds.
+
 ## Changing this list
 
-This file is never edited by tuning or by growth. Tuning and growth only add or narrow a repo's bindings.
+This file is never edited by tuning or by growth. Tuning and growth only add or narrow a repo's bindings (and
+add the repo categories Patrick defines, above).
 A change to this list (a letter, its wording or the K/L/M rule) is a new factory version.

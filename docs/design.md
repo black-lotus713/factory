@@ -28,6 +28,12 @@ The factory is applied to a working repo; it is not part of any product. Its cod
 the factory repo (`C:\factory`); per-repo configuration lives in `<repo>\.factory\`; run-time state lives under
 `<FACTORY_HOME>` (Section 14).
 
+There are two factories. The **base factory** is `C:\factory`: the base categories A-N, the tools, briefs and
+skills. It changes only by a new factory version. The **living factory** is `<repo>\.factory\` in each product
+repo, committed in that repo's own git, and it matures with the product: it holds only the repo-specific layer
+(profile versions, decisions, repo categories). Tools, briefs and skills always run from `C:\factory`. Factory
+changes travel on `factory/*` branches and never go to main by any factory path (Section 5.7).
+
 ## 2. Principles
 
 1. **Real sessions, not subagents.** Every worker is a background Claude Code session (`claude --bg`) that Patrick
@@ -137,6 +143,13 @@ The base categories are fixed and generic; the full text is [categories/base.md]
 `tools/profile.mjs` and `tools/status.mjs` reject any such grant. The base categories are never edited by
 tuning; a change to the list is a new factory version.
 
+**Repo categories.** Beyond A-N, a repo may have its own categories, an additive layer in its profile
+(`categories: [{ id, name, description, decision, created_at }]`). Only Patrick creates one, by an explicit answer
+that carries the definition (`new_category: { id, name, description }`, Section 5.5); growth and tuning never
+invent one. Ids are one or two letters from O to Z (O..Z, then OO..ZZ), so they never collide with A-N. A repo
+category is always grantable like A-J and N; it is never Patrick-only and never a sub-scope or alias of K, L or M,
+which stay Patrick-only always.
+
 ### 5.3 Patrick-only gates and holds
 
 When a session reaches a category it doesn't hold, or an action the profile doesn't map, it writes the request
@@ -162,6 +175,8 @@ Each working repo has a profile: `<repo>\.factory\profile-vN.yaml`, versioned (`
 - **patrick_only:** concrete K, L and M actions for this repo, listed so sessions recognise them.
 - **checks:** the repo's test, build and e2e commands, and which ones are `heavy` (need a `heavy` slot).
 - **denied** (optional): actions Patrick refused for sessions.
+- **categories** (optional): the repo categories Patrick defined (Section 5.2). A binding, role grant or denied
+  entry naming a category that is neither a base letter nor declared here fails validation.
 
 Anything not bound is **unmapped** and fails closed: `classify` returns `hold`, and the session holds (Section
 5.5). Profiles change only through Patrick (category M): the tuning skill writes a new version from his answers,
@@ -171,7 +186,7 @@ profile plus Patrick's per-effort grants, and is immutable per version.
 The base text itself names the generic git and forge actions of A-D and F-I (edit and commit in the own worktree,
 push the own branch, routine forge writes, a gate merge when green, cleanup from a list, close on merge); the
 profile binds what is specific to the repo: its resources, deploys, external hosts, check commands, and its K, L
-and M targets. (Confirmation of this reading is an open item, Section 16.)
+and M targets. (Patrick confirmed this reading, Section 16a.)
 
 A repo is adopted with `node C:\factory\tools\adopt.mjs <repo>`, which runs the `tune-categories` skill
 (Section 5.6).
@@ -196,6 +211,13 @@ A repo is adopted with `node C:\factory\tools\adopt.mjs <repo>`, which runs the 
   expire with the effort but stay in the file as history. The same signature is never asked twice.
 - Growth only adds or narrows bindings. Nothing raises a category's authority on its own, and no answer can put
   K, L or M in a session's hands: a K, L or M answer goes to `patrick_only`.
+- **A new repo category** comes only from Patrick's answer carrying its definition: `"category": "O"` plus
+  `"new_category": { "id": "O", "name": ..., "description": ... }`, answered by `patrick` (or `patrick-direct`).
+  Growth adds it to the profile's `categories` with the entry. An answer naming a category the profile doesn't
+  declare, without a definition, is unclear: follow-up (`checkClear(answer, { categories })`).
+- **Where:** growth reads and writes the `.factory` of the effort's **factory worktree** (Section 5.7), never the
+  main checkout. After each growth step that wrote anything, the orchestrator commits and pushes it with
+  `tools/factory-commit.mjs` and asks the integrator to merge `factory/<effort>` into the gate.
 
 ### 5.6 Tuning: `tune-categories`
 
@@ -209,6 +231,25 @@ The first step whenever the factory is applied to a repo, and again when a growt
 3. Ask Patrick everything that isn't settled, as one batch, until every item has a clear answer. Follow-ups are
    allowed; guessing is not.
 4. Record every answer in the decisions file, write `profile-vN.yaml`, and show Patrick a diff (`adopt.mjs apply`).
+   `apply` does this in the worktree of branch `factory/adopt` (created from the gate) and commits `.factory\`
+   there with `tools/factory-commit.mjs` (`--push` pushes the branch). An answer may define a repo category.
+
+### 5.7 Factory changes: `factory/*` branches, never main
+
+- **No commit-to-main path exists in the factory.** `.factory\` changes are committed only on a dedicated branch
+  `factory/<effort>` (adoption: `factory/adopt`), and those commits contain only `.factory/` paths.
+- `tools/factory-commit.mjs` is the only committer of factory files. It works in the branch's own worktree,
+  `<FACTORY_HOME>\efforts\<repo>\<effort>\factory-wt` (created from the gate if missing; the main checkout is never
+  touched), stages with the explicit pathspec `-- .factory`, and refuses, committing nothing, when the branch is
+  not `factory/*`, is main, master or the remote's default branch, or anything is staged outside `.factory/`. It
+  pushes only with `--push`, only with the explicit refspec `refs/heads/factory/<n>:refs/heads/factory/<n>`, never
+  to main or the default branch.
+- **During an effort**, the `.factory` in force is the factory worktree's: sessions classify against it, growth
+  writes there, authority is rendered from it. Every factory tool's repo argument is that worktree
+  (`{{factory_wt}}` in briefs), except `factory-commit.mjs` and `adopt.mjs`, which take the main checkout.
+- The **integrator may merge a `factory/*` branch into the gate** (category D, like any green branch), if it
+  changes only `.factory/` paths; it never resolves a conflict inside `.factory/` (that is M): it reports it.
+- A factory branch reaches main **only by Patrick's main merge** (K).
 
 ## 6. Trust
 
@@ -326,7 +367,8 @@ Each brief adds its role's job and done-condition from Section 3. Highlights:
 - **Spec session:** follow the factory's `write-spec` skill; open decisions go to the coordinator as one batch.
 - **Task worker:** plan by `write-plan` if needed, build by `worker-session`, end checks; request its private
   resources at launch (Section 12).
-- **Integrator:** merge order, checks, e2e, issue closing, baselines, cleanup hand-off, wait reporting.
+- **Integrator:** merge order, checks, e2e, issue closing, baselines, cleanup hand-off, wait reporting; merging
+  `factory/*` branches into the gate (Section 5.7), never anything into main.
 - **Utility:** the list, and nothing else.
 
 ### 9.4 Where briefs live
@@ -345,7 +387,8 @@ other `{{name}}` is a placeholder. The orchestrator fills in a copy per session 
 | `{{effort_dir}}`, `{{status_dir}}`, `{{factory_home}}` | state locations |
 | `{{factory_dir}}`, `{{factory_url}}` | the factory repo as a path and as a `file:///` URL (for `import()`) |
 | `{{authority_file}}`, `{{categories}}`, `{{authority_quote}}` | the authority file, the granted letters, and the lines quoted from it |
-| `{{profile_file}}`, `{{decisions_file}}` | the current repo profile and `<repo>\.factory\decisions.jsonl` |
+| `{{factory_wt}}` | the effort's factory worktree (branch `factory/<effort>`), whose `.factory\` is in force (Section 5.7) |
+| `{{profile_file}}`, `{{decisions_file}}` | the current repo profile and `.factory\decisions.jsonl`, both in `{{factory_wt}}` |
 | `{{checks}}`, `{{max_parallel}}` | the profile's checks (heavy ones marked); the orchestrator's session limit |
 | `{{role_section}}` | free text the parent adds for this one session (the item, the list, merge order) |
 
@@ -487,7 +530,8 @@ Typical resources (the profile declares the real ones):
 
 ### 13.1 Orchestrator restart protocol (runs on every start)
 
-1. Read `state.md` and note when it was last reconciled.
+1. Read `state.md` and note when it was last reconciled. Make sure the effort's factory worktree exists
+   (`factory-commit.mjs ensure`, Section 5.7).
 2. Run `claude agents --json --all` and `ListAgents`; match every session in `state.md` by name. Record live or
    missing, `status`, `state`, and its status file's `updated`.
 3. Update the `.parent` files if this orchestrator replaced another (and the `orchestrator_name:` and
@@ -544,9 +588,12 @@ notification. The script never registers itself; it carries a commented `Registe
     status\<session>.heartbeat.json
     status\<session>.log.jsonl
     issues\<item>\README.md, state.md, decisions.jsonl    coordinator files (and the item's text if it has no forge issue)
+    factory-wt\                              git worktree of branch factory/<effort>: the .factory in force
+  efforts\<repo>\adopt\factory-wt\           git worktree of branch factory/adopt (adoption)
 
-<repo>\.factory\                             (in the working repo's git; category M)
-  profile-v1.yaml, profile-v2.yaml, ...      the repo profile, one file per version
+<repo>\.factory\                             (the living factory, in the working repo's git; category M;
+                                              committed only on factory/* branches, reaches main only by Patrick)
+  profile-v1.yaml, profile-v2.yaml, ...      the repo profile, one file per version (repo categories inside)
   versions.json                              hashes of every version
   decisions.jsonl                            Patrick's answers to tuning and growth questions
 
@@ -555,7 +602,7 @@ C:\factory\                                  (the factory repo, in git, reviewed
   briefs\*.md                                brief templates per role
   skills\*\SKILL.md                          tune-categories and the orchestrated-mode pipeline skills
   tools\status.mjs, heartbeat.mjs, leases.mjs, decisions.mjs, profile.mjs, adopt.mjs, scan.mjs, growth.mjs,
-       watchdog.ps1, dry-run.mjs
+       factory-commit.mjs, watchdog.ps1, dry-run.mjs
   schemas\                                   JSON Schemas
 ```
 
@@ -564,7 +611,9 @@ When an effort closes, its folder is archived outside git and only a summary is 
 ## 15. What adopting a repo changes
 
 **In the repo (Patrick, category M)**
-- `.factory\` with the first profile version and the decisions file, from `tools/adopt.mjs` and the tuning skill.
+- `.factory\` with the first profile version and the decisions file, from `tools/adopt.mjs` and the tuning skill,
+  committed on branch `factory/adopt` by `tools/factory-commit.mjs`. The integrator may merge it into the gate;
+  it reaches main when Patrick merges main.
 - The working repo's CLAUDE.md, if it has rules such as "sessions never talk to each other" or "never start a
   pipeline skill yourself": an exception for orchestrated sessions.
 - The heartbeat hook (`tools/heartbeat.mjs`) in the repo's `.claude/settings.json`, if Patrick wants heartbeats.
@@ -583,10 +632,21 @@ When an effort closes, its folder is archived outside git and only a summary is 
 - **Growth versions:** Patrick approving an answer approves the profile and authority versions rendered from it;
   the orchestrator writes them with no second approval step.
 - **Category N (staging writes):** granted per effort in the authority file.
+- **Two factories:** the base factory (`C:\factory`, changes only by a new factory version) and the living
+  factory (`<repo>\.factory\`, the repo-specific layer only, committed in the product repo's git). Tools, briefs
+  and skills always run from `C:\factory` (Section 1).
+- **Committing `.factory\` changes:** no commit-to-main path may exist in the factory. Factory changes go on
+  `factory/<effort>` (adoption: `factory/adopt`) and contain only `.factory/` paths; the integrator may merge a
+  `factory/*` branch into the gate (D); it reaches main only by Patrick's main merge (K) (Section 5.7).
+- **Repo categories:** allowed beyond A-N, created only by Patrick's explicit answer carrying a definition,
+  always grantable, never Patrick-only, never a sub-scope or alias of K, L or M, recorded in the profile; ids O-Z,
+  then OO-ZZ (Section 5.2). K, L and M remain Patrick-only always.
 
 ## 16. Open items
 
-- **Committing `.factory\` changes:** they live in the working repo's git; committing them to main is K.
+- **Parallel efforts on one repo:** two `factory/<effort>` branches started from the same gate both write the
+  next `profile-vN.yaml` and append to `decisions.jsonl` and `versions.json`, so the second merge into the gate
+  conflicts inside `.factory/`. The integrator won't resolve that (M); how it is reconciled is not decided yet.
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.
 - **Watchdog notifications:** the watchdog shows a Windows notification on the desktop; a phone channel needs
@@ -610,6 +670,7 @@ When an effort closes, its folder is archived outside git and only a summary is 
 | Escalate a session's model | `claude --bg --resume <id> --model opus "<launch prompt>"` (forks a copy) |
 | Status snapshot | `node C:\factory\tools\status.mjs update ...` / `show <name>` / `answer <name> <need> ...` |
 | Leases | `node C:\factory\tools\leases.mjs <request, release, revoke, reconcile or show> ...` |
+| Factory worktree / commit | `node C:\factory\tools\factory-commit.mjs ensure <repo> --name <effort>` / `commit <repo> --name <effort> -m "..." --push` |
 
 Notes from the spike: `--session-id` is ignored with `--bg`, so sessions are addressed by `--name` and the printed
 id is recorded; prompts with quotes break in PowerShell, so briefs live in files.

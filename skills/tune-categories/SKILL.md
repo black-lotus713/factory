@@ -6,11 +6,19 @@ disable-model-invocation: true
 ---
 
 You tune the factory's profile for the repo at `$ARGUMENTS`. Patrick is at your terminal: this is the one place
-in the factory where you ask him directly. The result is the next `<repo>\.factory\profile-vN.yaml`, with every
-answer recorded in `<repo>\.factory\decisions.jsonl`.
+in the factory where you ask him directly. The result is the next `.factory\profile-vN.yaml`, with every answer
+recorded in `.factory\decisions.jsonl`, committed on branch `factory/adopt` in its own worktree
+(`<FACTORY_HOME>\efforts\<repo name>\adopt\factory-wt`, created from the gate) by `tools\factory-commit.mjs`.
+You never write `.factory\` in the repo's main checkout, and nothing here commits to or pushes main: the
+integrator may merge `factory/adopt` into the gate, and it reaches main only when Patrick merges main.
 
 The base categories are in `C:\factory\categories\base.md`; read them first. You never edit that file, and no
 answer can give a session K, L or M: those answers go to `patrick_only`.
+
+**Repo categories.** If no base category fits an item, Patrick may define a repo category for this repo
+(base.md, "Repo categories"). Only he does: you may point out that none fits and suggest the next free id (O, P,
+...), but a category exists only when his answer gives its id, name and description. Never present a K, L or M
+action as a repo category.
 
 **Two hard rules.**
 - **Never guess.** Every drafted item gets Patrick's clear answer before it reaches the profile. If an answer is
@@ -68,6 +76,10 @@ Write `<FACTORY_HOME>\tuning\<repo name>-<yyyymmdd-hhmm>.answers.json` (FACTORY_
 }
 ```
 
+- A reply that defines a repo category carries it in full, with `category` set to its id, and the file's
+  `answered_by` must be `patrick`:
+  `{ "answer": "allow", "category": "O", "scope": "...", "duration": "permanent", "new_category": { "id": "O", "name": "...", "description": "..." } }`.
+  Later replies may use `O` without defining it again.
 - `match` is a case-insensitive substring of the question's signature plus its text; the **first** matching entry
   wins. Use the full signature, and list longer signatures first so one never matches another's question
   (`run test` would also match `run test:e2e`).
@@ -77,8 +89,13 @@ Write `<FACTORY_HOME>\tuning\<repo name>-<yyyymmdd-hhmm>.answers.json` (FACTORY_
 ## 5. Apply and show the diff
 
 ```
-node C:\factory\tools\adopt.mjs apply <repo> --answers <answers file>
+node C:\factory\tools\adopt.mjs apply <repo> --answers <answers file> [--push]
 ```
+
+It creates branch `factory/adopt` and its worktree from the gate if they are missing (`--base <branch>` if the
+repo has no gate yet), works there, and commits `.factory\` on `factory/adopt` with
+`tools\factory-commit.mjs` (recorded answers are committed even when the batch is incomplete). `--push` pushes
+that branch, and only that branch, to the remote.
 
 - `complete`: show Patrick the diff it prints (the new profile version against the previous one) and the version
   number. No new version is written if nothing changed.
@@ -89,5 +106,6 @@ node C:\factory\tools\adopt.mjs apply <repo> --answers <answers file>
 ## 6. Finish
 
 Tell Patrick in a few lines: the profile version written, what is bound to which category, the leases declared,
-the checks and which are heavy, what went to `patrick_only` or `denied`. `.factory\` is category M and lives in the
-repo's git: committing it is his.
+the checks and which are heavy, what went to `patrick_only` or `denied`, any repo category he defined, and the
+commit on `factory/adopt` (pushed or not). From there the integrator may merge `factory/adopt` into the gate; it
+reaches main only when Patrick merges main.
