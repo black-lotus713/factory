@@ -387,7 +387,7 @@ export function prepareEffort(repoArg, opts = {}) {
 export function launchOrchestrator(prep) {
   // Never without an approved authority file (D41): re-checked from disk, not only from prep.
   const current = loadAuthority(prep.effortDir);
-  if (!prep.approved || prep.draft || !current?.approved || current.path !== prep.authority) {
+  if (!prep.approved || prep.draft || !current?.approved || current.path !== prep.authority || loadAuthorityDraft(prep.effortDir)) {
     throw codedError('NOT_APPROVED', `no approved authority file for this launch (${prep.draft || prep.authority}): show Patrick the draft and run with --approve after his go`);
   }
   if (!prep.readme) throw codedError('NO_README', `${path.join(prep.effortDir, 'README.md')} is missing: the effort's goal, scope and items (--readme)`);
