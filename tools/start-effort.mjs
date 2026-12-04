@@ -305,7 +305,7 @@ export function prepareEffort(repoArg, opts = {}) {
   assertAdopted(repo, { effort, base, remote, home });
 
   // 2. effort folder and factory worktree
-  for (const d of ['briefs', 'sessions', 'status', 'issues']) mkdirSync(path.join(effortDir, d), { recursive: true });
+  for (const d of ['briefs', 'sessions', 'status', 'issues', 'inbox']) mkdirSync(path.join(effortDir, d), { recursive: true });
   const readmeFile = path.join(effortDir, 'README.md');
   if (opts.readme) writeFileSync(readmeFile, readFileSync(path.resolve(opts.readme), 'utf8'), 'utf8');
   if (!existsSync(path.join(effortDir, 'decisions.jsonl'))) appendFileSync(path.join(effortDir, 'decisions.jsonl'), '', 'utf8');
