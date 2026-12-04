@@ -11,3 +11,24 @@ A holder's or queued session's re-request returns its current status without tou
 
 ## D4: Reconcile also revokes stale queued requests; dead statuses widened
 Queued entries whose session is gone are revoked (logged with was:'queued') so they can't be promoted later. Dead statuses: stopped, exited, killed, dead, failed, terminated, completed. Defaults: heavy counted/2/60 min, e2e-stack exclusive/90 min; other counted resources must declare slots.
+
+## D5: Own YAML subset (tools/lib/yaml.mjs); the emitter double-quotes every string
+Zero dependencies (npm install would be an external call). The emitter quotes all strings JSON-style and uses flow lists only for scalars, so values like `test-db:*`, `node --test` or `"true"` round-trip exactly; the parser also reads hand-written YAML (plain/single-quoted scalars, comments, flow lists/maps) and throws on anchors, tags and block scalars rather than guessing.
+
+## D6: Own JSON Schema subset (tools/lib/jsonschema.mjs); K/L/M also checked in code
+Schemas in `schemas/` drive validation, but status, profile and authority validation also reject K/L/M with explicit code, so an edit to a schema file alone can never let a session hold them.
+
+## D7: Version hashes ignore CRLF vs LF
+`versions.json` stores sha256 of the file text with CRLF normalised to LF, so git autocrlf checkouts don't look like edits; any other change (or a missing or unrecorded -vN file) fails `verifyVersions` and `loadProfile` throws VERSION_EDITED. Writing a new version also refuses while an old one is edited.
+
+## D8: Status writes are sync, atomic, and log one line per change
+`writeSnapshot` validates before touching disk, writes temp + fsync + rename (rename retried on EPERM/EBUSY/EACCES), then appends one log line; long `last_action`/`next_step` are clipped to 500 chars in the log only. `answerNeed` writes a `need_answered` line instead of a snapshot line, so each change is still exactly one line.
+
+## D9: Follow-up replies merge over the partial answer
+`decisions.resolve` merges each follow-up reply over the earlier valid parts (invalid parts are dropped), so Patrick can answer only what was missing; only the final clear answer is recorded. No reply => NO_ANSWER; still unclear after maxRounds => UNCLEAR_ANSWER. An effort-scoped answer requires the effort name.
+
+## D10: Authority text must match its slot; loadProfile returns null when there is none
+`writeAuthorityVersion` refuses text whose json `version` isn't the next free N (VERSION_MISMATCH), so a file's name and contents always agree. `loadProfile` returns null for a repo with no profile yet (adopt's first run). classify order: patrick_only, denied, bindings, else hold; a target ending in `*` is a prefix wildcard.
+
+## D11: Heartbeat hook never fails and is silent outside the factory
+`tools/heartbeat.mjs` writes nothing unless FACTORY_SESSION and FACTORY_STATUS_DIR are set, swallows every error and exits 0. `turn_started` is reset on UserPromptSubmit/SessionStart events (or `--turn-start`) and kept across PostToolUse calls; `last_tool` is the tool name only (never its input, which may hold secrets).
