@@ -334,7 +334,7 @@ async function launchOrchestrator(orchName, replaces) {
   // orchestrator runs in the main checkout).
   try {
     const { register } = await tool('heartbeat.mjs');
-    await register({ home: HOME, name: orchName, statusDir: path.join(EFFORT_DIR, 'status'), id });
+    await register({ home: HOME, name: orchName, statusDir: path.join(EFFORT_DIR, 'status'), id, onWarning: (w) => log('heartbeat WARNING: ' + w) });
   } catch (err) {
     log(`heartbeat registration failed (${err.message}); ${orchName} runs without heartbeats`);
   }

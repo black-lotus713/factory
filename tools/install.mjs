@@ -13,6 +13,12 @@
 //                                         (the turn-start marker). Both only write the heartbeat file; they never
 //                                         message anyone (D48). Existing keys and hooks are kept; an existing
 //                                         factory heartbeat hook is updated in place, never doubled.
+//                                         Recommended instead (D70): the same hooks at USER level, which survive a
+//                                         branch reset to the gate (no .claude/settings.json there):
+//   node C:\factory\tools\install.mjs --user-heartbeat [--remove] [--settings F] [--home H]
+//                                         merges them into ~/.claude/settings.json (backup first, idempotent, keeps
+//                                         everything); their commands carry --user-level, and a repo-level hook for
+//                                         the same FACTORY_HOME then writes nothing (no double writes).
 // These files are the repo's rules (category M). They are committed only on branch factory/install, in its own
 // worktree <FACTORY_HOME>\efforts\<repo>\install\factory-wt (created from the base, default main, no upstream),
 // through tools/factory-commit.mjs's install mode (allowlist: exactly those two paths; nothing in .factory/).
@@ -21,13 +27,14 @@
 // Serialised (D46): the whole run holds the exclusive lease factory-install:<repo> (tools/leases.mjs, FACTORY_HOME),
 // recorded with this process's pid; busy => LEASE_BUSY, nothing written. Released at the end, also on failure.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { codedError } from './lib/fsutil.mjs';
+import { atomicWrite, codedError } from './lib/fsutil.mjs';
 import { ensureWorktree, commitInstall, INSTALL_BRANCH } from './factory-commit.mjs';
 import { request as leaseRequest, release as leaseRelease, readLedger } from './leases.mjs';
 import { factoryDir, mainCheckout } from './start-effort.mjs';
+import { USER_LEVEL_FLAG, userSettingsPath } from './heartbeat.mjs';
 
 export const SKILL_PATH = '.claude/skills/orchestrate/SKILL.md';
 export const SETTINGS_PATH = '.claude/settings.json';
@@ -50,12 +57,16 @@ export function renderSkill({ factory = factoryDir() } = {}) {
  * command carries --home (the dry run's FACTORY_HOME may not be the default, and a bg session's environment is not
  * its launcher's, D57); install.mjs itself passes none.
  */
-export const heartbeatCommand = (factory = factoryDir(), home) => `node "${posix(path.join(factory, 'tools', 'heartbeat.mjs'))}"${home ? ` --home "${posix(path.resolve(home))}"` : ''}`;
+export const heartbeatCommand = (factory = factoryDir(), home, { user = false } = {}) => `node "${posix(path.join(factory, 'tools', 'heartbeat.mjs'))}"${home ? ` --home "${posix(path.resolve(home))}"` : ''}${user ? ` ${USER_LEVEL_FLAG}` : ''}`;
 
-/** The hooks --with-heartbeat installs: event -> command. Both only write the heartbeat file (D48). */
-export const heartbeatHooks = (factory = factoryDir(), home) => ({
-  PostToolUse: heartbeatCommand(factory, home),
-  UserPromptSubmit: `${heartbeatCommand(factory, home)} --turn-start`,
+/**
+ * The hooks --with-heartbeat (repo level) or --user-heartbeat (user level, `user: true`: the commands carry
+ * --user-level, and a repo-level hook for the same home stands down, D70) install: event -> command. Both only
+ * write the heartbeat file (D48).
+ */
+export const heartbeatHooks = (factory = factoryDir(), home, { user = false } = {}) => ({
+  PostToolUse: heartbeatCommand(factory, home, { user }),
+  UserPromptSubmit: `${heartbeatCommand(factory, home, { user })} --turn-start`,
 });
 
 /**
@@ -64,7 +75,7 @@ export const heartbeatHooks = (factory = factoryDir(), home) => ({
  * is pointed at this factory's command for that event (never added twice). Idempotent. Returns { settings, changed }.
  * `home` (optional) adds --home to the commands (the dry run's sample repo, D63).
  */
-export function mergeHeartbeat(existing, { factory = factoryDir(), home } = {}) {
+export function mergeHeartbeat(existing, { factory = factoryDir(), home, user = false } = {}) {
   let settings = existing ?? {};
   if (typeof settings === 'string') {
     try { settings = settings.trim() ? JSON.parse(settings) : {}; } catch (err) {
@@ -75,7 +86,7 @@ export function mergeHeartbeat(existing, { factory = factoryDir(), home } = {}) 
   const out = structuredClone(settings);
   if (out.hooks === undefined) out.hooks = {};
   if (!out.hooks || typeof out.hooks !== 'object' || Array.isArray(out.hooks)) throw codedError('BAD_SETTINGS', `${SETTINGS_PATH}: "hooks" is not an object`);
-  const wanted = Object.entries(heartbeatHooks(factory, home));
+  const wanted = Object.entries(heartbeatHooks(factory, home, { user }));
   for (const [event] of wanted) {
     if (out.hooks[event] !== undefined && !Array.isArray(out.hooks[event])) throw codedError('BAD_SETTINGS', `${SETTINGS_PATH}: "hooks.${event}" is not a list`);
   }
@@ -158,6 +169,59 @@ function installLocked(repo, { withHeartbeat = false, push = false, base = 'main
   return { repo, worktree: wt.worktree, branch: wt.branch, written, committed: c.committed, commit: c.commit, files: c.files, diff, pushed: c.pushed };
 }
 
+// ---------- user-level heartbeat hooks (D70) ----------
+
+/** Drop every factory heartbeat hook from settings (an object); empty groups go, other hooks and keys stay. */
+export function removeHeartbeat(settings) {
+  const out = structuredClone(settings ?? {});
+  let changed = false;
+  for (const event of Object.keys(out.hooks && typeof out.hooks === 'object' ? out.hooks : {})) {
+    if (!Array.isArray(out.hooks[event])) continue;
+    const groups = [];
+    for (const g of out.hooks[event]) {
+      if (!Array.isArray(g?.hooks)) { groups.push(g); continue; }
+      const kept = g.hooks.filter((h) => !(h && typeof h.command === 'string' && HEARTBEAT_RE.test(h.command)));
+      if (kept.length !== g.hooks.length) changed = true;
+      if (kept.length) groups.push({ ...g, hooks: kept });
+    }
+    out.hooks[event] = groups;
+  }
+  return { settings: out, changed };
+}
+
+/**
+ * Merge the heartbeat hooks into the USER-level settings file (D70; default userSettingsPath(): FACTORY_USER_SETTINGS,
+ * CLAUDE_CONFIG_DIR\settings.json, else ~/.claude/settings.json), so every session gets them whatever its branch
+ * carries. Every existing key and hook is kept; idempotent (no change => nothing written). Before the first change
+ * the file is copied to <file>.factory-backup (kept once: never overwritten). Invalid JSON => BAD_SETTINGS, nothing
+ * written. `remove: true` takes the factory heartbeat hooks out again. Returns { file, changed, backup, commands }.
+ */
+export function installUserHeartbeat({ file = userSettingsPath(), factory = factoryDir(), home, remove = false } = {}) {
+  const target = path.resolve(file);
+  const text = existsSync(target) ? readFileSync(target, 'utf8').replace(/^﻿/, '') : null;
+  let result;
+  try {
+    if (remove) {
+      let cur = {};
+      try { cur = text && text.trim() ? JSON.parse(text) : {}; } catch (err) { throw codedError('BAD_SETTINGS', `not valid JSON (${err.message})`); }
+      result = removeHeartbeat(cur);
+    } else {
+      result = mergeHeartbeat(text, { factory, home, user: true });
+    }
+  } catch (err) {
+    throw codedError(err.code || 'BAD_SETTINGS', `${target}: ${err.message.replace(`${SETTINGS_PATH} `, '').replace(`${SETTINGS_PATH}: `, '')}; nothing written`);
+  }
+  const commands = heartbeatHooks(factory, home, { user: true });
+  if (!result.changed) return { file: target, changed: false, backup: null, commands };
+  let backup = null;
+  if (text !== null) {
+    backup = `${target}.factory-backup`;
+    if (!existsSync(backup)) copyFileSync(target, backup);
+  }
+  atomicWrite(target, `${JSON.stringify(result.settings, null, 2)}\n`);
+  return { file: target, changed: true, backup, commands };
+}
+
 // ---------- CLI ----------
 
 // A function, not a constant: start-effort.mjs imports this module (and it imports start-effort), so nothing here
@@ -167,11 +231,29 @@ const usage = () => `usage: install.mjs <repo> [--with-heartbeat] [--push] [--ba
   and the UserPromptSubmit turn-start marker, into .claude/settings.json) on branch factory/install in its own worktree, commits only those paths, and with
   --push pushes factory/install. The main checkout is untouched. Patrick merges factory/install himself.
   Factory location recorded in the skill: FACTORY_DIR if set, else ${factoryDir()}.
-  Holds the exclusive lease factory-install:<repo> for the run (holder --holder, FACTORY_SESSION, else install-<pid>).`;
+  Holds the exclusive lease factory-install:<repo> for the run (holder --holder, FACTORY_SESSION, else install-<pid>).
+usage: install.mjs --user-heartbeat [--remove] [--settings F] [--home H]
+  Recommended (D70): merges the heartbeat hooks into the USER-level settings (default FACTORY_USER_SETTINGS, else
+  CLAUDE_CONFIG_DIR\\settings.json, else ~/.claude/settings.json), keeping every existing key and hook; the file is
+  backed up to <file>.factory-backup before the factory's first change. Idempotent. A repo-level hook for the same
+  FACTORY_HOME then stands down, so nothing is written twice. --remove takes them out again.`;
 
 async function main(argv) {
   const pos = argv.filter((a) => !a.startsWith('--'));
   const val = (k) => { const i = argv.indexOf(`--${k}`); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : undefined; };
+  if (argv.includes('--user-heartbeat')) {
+    const r = installUserHeartbeat({ file: val('settings') || userSettingsPath(), home: val('home'), remove: argv.includes('--remove') });
+    const verb = argv.includes('--remove') ? 'removed the factory heartbeat hooks from' : 'merged the heartbeat hooks into';
+    if (!r.changed) console.log(`no change: ${r.file} is already up to date`);
+    else console.log(`${verb} ${r.file}${r.backup ? ` (backup of the file before the factory's first change: ${r.backup})` : ' (it did not exist: created)'}`);
+    if (!argv.includes('--remove')) {
+      console.log(`  PostToolUse:      ${r.commands.PostToolUse}`);
+      console.log(`  UserPromptSubmit: ${r.commands.UserPromptSubmit}`);
+      console.log('They run for every Claude Code session on this machine and write only for sessions in the heartbeat registry.');
+      console.log('Sessions already running pick them up when they are next started or resumed.');
+    }
+    return 0;
+  }
   const values = new Set(['base', 'remote', 'home', 'holder'].map(val).filter(Boolean));
   const repo = pos.find((p) => !values.has(p));
   if (!repo) { console.error(usage()); return argv.length ? 2 : 0; }

@@ -435,7 +435,7 @@ export function prepareEffort(repoArg, opts = {}) {
  */
 export async function registerOrchestrator(prep, id) {
   try {
-    return await registerHeartbeat({ home: prep.home, name: prep.name, statusDir: path.join(prep.effortDir, 'status'), id });
+    return await registerHeartbeat({ home: prep.home, name: prep.name, statusDir: path.join(prep.effortDir, 'status'), id, onWarning: (w) => console.error('start-effort: heartbeat WARNING: ' + w) });
   } catch (err) {
     console.error(`start-effort: heartbeat registration failed (${err.message}); the orchestrator runs without heartbeats`);
     return null;
