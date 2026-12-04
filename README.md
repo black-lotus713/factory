@@ -101,7 +101,7 @@ orchestrator on his go. Without it, the same steps by hand:
    grants that would not render exactly that draft are refused (`DRAFT_CHANGED`: print and show it again). The launch refuses without an approved authority
    file; an approved version with the same grants is reused, other grants (or an older file without approval)
    need a new, approved version. It checks the repo folder is trusted (fails closed), runs
-   `claude --bg --name <effort>-orch --model opus --effort high --add-dir <effort dir> ... "<launch prompt>"` from
+   `claude --bg --name <effort>-orch --model opus --effort medium --add-dir <effort dir> ... "<launch prompt>"` from
    the main checkout (brief as a file, no quotes inside the prompt), and records the id in `state.md` and in the
    heartbeat registry (`%FACTORY_HOME%\machine\heartbeat-sessions.json`, below).
 4. Optional: register the watchdog (`tools\watchdog.ps1`; a commented `Register-ScheduledTask` example is at its

@@ -185,7 +185,7 @@ export function launchPrompt({ name, effort, repo, authorityPath, briefPath }) {
 }
 
 /** The orchestrator's launch arguments (run from the repo's main checkout). */
-export function launchArgs({ name, effortDir, home, prompt, model = 'opus', effortLevel = 'high' }) {
+export function launchArgs({ name, effortDir, home, prompt, model = 'opus', effortLevel = 'medium' }) {
   return ['--bg', '--name', name, '--model', model, '--effort', effortLevel,
     '--add-dir', effortDir, path.join(home, 'machine'), '--permission-mode', 'auto', prompt];
 }
