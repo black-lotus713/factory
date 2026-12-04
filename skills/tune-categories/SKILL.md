@@ -28,9 +28,9 @@ It prints JSON: `questions` (each with `signature`, `text`, `proposed` {category
 `source`) and `settled` (what the base text settles on its own: env vars and secrets → K, main → K, the rules →
 M; these go straight to `patrick_only` and are not asked).
 
-Before asking, drop every question whose signature already has an answer in `<repo>\.factory\decisions.jsonl`
-(read the file; match on `signature`; an answer with duration `effort` only counts for that effort): `apply`
-takes those from the file, and Patrick is never asked the same signature twice.
+Questions marked `"decided": true` already have an answer in `<repo>\.factory\decisions.jsonl`: don't ask them.
+`apply` takes those from the file, and Patrick is never asked the same signature twice. (`node
+C:\factory\tools\adopt.mjs <repo>` prints the same batch in readable form.)
 
 ## 2. Ask everything in one batch
 

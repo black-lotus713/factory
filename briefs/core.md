@@ -20,17 +20,17 @@ Your launch prompt names the approved authority file {{authority_file}} and the 
   the repo profile ({{profile_file}}):
 
   ```
-  node -e "import(process.argv[1]+'/tools/profile.mjs').then(async m=>{const {profile}=await m.loadProfile(process.argv[2]);console.log(JSON.stringify(m.classify(profile,{verb:process.argv[3],target:process.argv[4]})))})" {{factory_url}} {{repo_dir}} "<verb>" "<target>"
+  node {{factory_dir}}\tools\profile.mjs classify {{repo_dir}} <verb> <target>
   ```
 
   - `grantable` with a category you hold: go ahead, within the binding's scope.
-  - `grantable` with a category you don't hold, or `patrick_only`: write a need of kind `patrick_gate`, set
-    `held_for_patrick`, end your turn.
+  - `grantable` with a category you don't hold, or `patrick_only`: write a need of kind `patrick_gate` (it sets
+    `held_for_patrick`), send the event, end your turn.
   - `denied`: don't do it; log it in `last_action`.
-  - `hold` (**unmapped**): never guess a category. Write a need of kind `unmapped_action` with `signature` (verb +
-    target, lowercase, single spaces, e.g. `run scripts/seed.mjs`), `trying_to` (what you were doing),
-    `question`, and `proposed_category` (your best letter, never a reason to act). Set `held_for_patrick`, send the
-    event, end your turn.
+  - `hold` (**unmapped**): never guess a category. Write a need of kind `unmapped_action` with its signature (verb
+    + target, normalised: lowercase, single spaces, e.g. `run scripts/seed.mjs`), what you were trying to do, the
+    question, and a proposed category (your best letter, never a reason to act). It sets `held_for_patrick`; send
+    the event, end your turn.
 
   The generic actions the base text names for the categories you hold (commit in your worktree, push your own
   branch without force, routine forge writes, a gate merge when green, cleanup from your list, closing an issue on
@@ -48,19 +48,25 @@ Your launch prompt names the approved authority file {{authority_file}} and the 
 
 ## Status file (at every step boundary and every state change)
 
-Your files are {{status_dir}}\{{session_name}}.json and .log.jsonl, written only by you, only through the helper:
+Your files are {{status_dir}}\{{session_name}}.json and .log.jsonl, written only by you, only through the helper
+`node {{factory_dir}}\tools\status.mjs` (`S` below; every call also takes `--name {{session_name}} --dir {{status_dir}}`,
+except `answer`, which takes the name as its first argument). Run it from the Bash tool.
 
 ```
-node {{factory_dir}}\tools\status.mjs update --name {{session_name}} --dir {{status_dir}} --state <state> --next "<next step>" --last "<what you just did>"
-node {{factory_dir}}\tools\status.mjs answer {{session_name}} <need id> --dir {{status_dir}} --answer "<answer>" --by <who answered>
+S init --role {{role}} --parent {{parent}} --effort {{effort}} --authority {{authority_file}} --categories <your letters, comma-separated> --item "{{work_item}}" --worktree {{worktree}} --branch {{branch}}
+S update --state <state> --next "<next step>" --last "<what you just did>"
+S update --patch '{"leases":[...],"gh_writes":[...],"live_target":{...}}'
+S need decision --question "<question with options and your recommendation>"
+S need patrick_gate --question "<what you need Patrick to allow, and why>"
+S need unmapped_action --signature "<verb> <target>" --proposed-category <letter> --trying-to "<what you were doing>" --question "<question>"
+S answer {{session_name}} <need id> --dir {{status_dir}} --answer "<answer>" --by <who answered>
+S show
 ```
 
-For needs, leases, `gh_writes` and `live_target`, write the changed top-level fields as JSON to
-{{status_dir}}\{{session_name}}.patch.json (arrays complete: the patch replaces them) and run:
-
-```
-node -e "import(process.argv[1]+'/tools/status.mjs').then(m=>m.updateStatus(process.argv[2],process.argv[3],JSON.parse(require('fs').readFileSync(process.argv[4],'utf8'))))" {{factory_url}} {{status_dir}} {{session_name}} {{status_dir}}\{{session_name}}.patch.json
-```
+- `init` once, at launch (skip it if your snapshot already exists: you were resumed). Leave out the flags you
+  have no value for (no worktree, no categories).
+- `--patch` replaces each top-level field it names: give arrays complete.
+- `need` adds to `needs`; `patrick_gate` and `unmapped_action` also set `held_for_patrick`.
 
 States: launching, planning, building, checking, waiting_resource, waiting_decision, held_for_patrick,
 blocked_env, ready_for_integration, escalated, done, failed, stopped_handoff. Record every push, forge write and

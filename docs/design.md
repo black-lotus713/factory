@@ -181,7 +181,8 @@ A repo is adopted with `node C:\factory\tools\adopt.mjs <repo>`, which runs the 
 - A session meeting an unmapped action writes a need of kind `unmapped_action` with an action **signature**
   (verb + target, normalised: lowercase, trimmed, whitespace collapsed), what it was trying to do, and a proposed
   category. It sets `held_for_patrick` and ends its turn (Section 5.3).
-- The orchestrator first looks the signature up in the repo's decisions file (`tools/decisions.mjs lookup`):
+- The orchestrator runs `tools/growth.mjs handle` on the need, which first looks the signature up in the repo's
+  decisions file:
   - **Found:** apply the recorded answer without asking Patrick. If the answer grants something the session
     doesn't hold, the orchestrator still needs a new profile + authority version and resumes the session as a copy
     with the new grant (authority never arrives by message).
@@ -345,6 +346,7 @@ other `{{name}}` is a placeholder. The orchestrator fills in a copy per session 
 | `{{factory_dir}}`, `{{factory_url}}` | the factory repo as a path and as a `file:///` URL (for `import()`) |
 | `{{authority_file}}`, `{{categories}}`, `{{authority_quote}}` | the authority file, the granted letters, and the lines quoted from it |
 | `{{profile_file}}`, `{{decisions_file}}` | the current repo profile and `<repo>\.factory\decisions.jsonl` |
+| `{{checks}}`, `{{max_parallel}}` | the profile's checks (heavy ones marked); the orchestrator's session limit |
 | `{{role_section}}` | free text the parent adds for this one session (the item, the list, merge order) |
 
 ## 10. Orchestrator files
@@ -387,8 +389,9 @@ node C:\factory\tools\status.mjs answer item-12-t2 n3 --answer "directory_listin
 ```
 
 It validates against the schema, stamps the time, writes atomically (temp file, then rename), and appends the log
-line. `show` prints a readable view for Patrick. Changes the flags don't cover (needs, leases, forge writes, live
-target) go through the module's `updateStatus(dir, name, patch)`.
+line. `show` prints a readable view for Patrick. `init` creates the snapshot at launch, `need <kind>` adds a need
+(`patrick_gate` and `unmapped_action` also set `held_for_patrick`), and `update --patch '{json}'` replaces whole
+top-level fields (leases, forge writes, live target).
 
 ### 11.3 The snapshot
 
@@ -551,7 +554,8 @@ C:\factory\                                  (the factory repo, in git, reviewed
   categories\base.md                         the base categories
   briefs\*.md                                brief templates per role
   skills\*\SKILL.md                          tune-categories and the orchestrated-mode pipeline skills
-  tools\status.mjs, heartbeat.mjs, leases.mjs, decisions.mjs, profile.mjs, adopt.mjs, watchdog.ps1, dry-run.mjs
+  tools\status.mjs, heartbeat.mjs, leases.mjs, decisions.mjs, profile.mjs, adopt.mjs, scan.mjs, growth.mjs,
+       watchdog.ps1, dry-run.mjs
   schemas\                                   JSON Schemas
 ```
 

@@ -84,18 +84,20 @@ The ledger is {{factory_home}}\machine\leases.json, shared by every effort on th
 `GRANT <lease>` down when granted, or `waiting_resource` stays until a release promotes it. From the Bash tool:
 
 ```
-node -e "import(process.argv[1]+'/tools/leases.mjs').then(async m=>console.log(JSON.stringify(await m.request(process.argv[2],JSON.parse(process.argv[3])))))" {{factory_url}} {{factory_home}} '{"resource":"heavy","kind":"counted","slots":2,"holder":{"session":"<name>","effort":"{{effort}}","repo":"{{repo}}"}}'
+node {{factory_dir}}\tools\leases.mjs request --home {{factory_home}} --resource heavy --kind counted --slots 2 --session <name> --effort {{effort}} --repo {{repo}} --priority <integrator or chain length>
+node {{factory_dir}}\tools\leases.mjs release --home {{factory_home}} --resource heavy --session <name>
+node {{factory_dir}}\tools\leases.mjs revoke --home {{factory_home}} --resource heavy --session <name> --reason "<why>" --by {{session_name}}
+node {{factory_dir}}\tools\leases.mjs show --home {{factory_home}}
 ```
 
-Same shape for `release` (`{"resource","session"}`) and `revoke` (`{"resource","session","reason","by":"{{session_name}}"}`).
-The integrator's requests carry `"priority":"integrator"`; others carry their dependency-chain length as a number.
-Resource kinds and slots come from the repo profile's `resources`.
+The integrator's requests carry `--priority integrator`; others carry their dependency-chain length. Resource
+kinds, slots and maximum holds come from the repo profile's `resources`. Output is JSON: `granted` or `queued`.
 
 Reconcile on every start and whenever a session goes missing:
 
 ```
 claude agents --json --all > {{effort_dir}}\agents.json
-node -e "import(process.argv[1]+'/tools/leases.mjs').then(async m=>{const agents=m.parseAgents(require('fs').readFileSync(process.argv[3],'utf8'));console.log(JSON.stringify(await m.reconcile(process.argv[2],{agents}),null,1))})" {{factory_url}} {{factory_home}} {{effort_dir}}\agents.json
+node {{factory_dir}}\tools\leases.mjs reconcile --home {{factory_home}} --agents-file {{effort_dir}}\agents.json
 ```
 
 `revoked`: send `REVOKE` to each holder still alive and have a utility session clean up (ports, containers)
@@ -110,35 +112,41 @@ before the lease is granted again. `overdue` (past max hold): ask the holder; do
 
 ## Growth: unmapped actions
 
-When a session holds with a need of kind `unmapped_action`:
+When a session holds with a need of kind `unmapped_action`, copy that need from its status file into
+{{effort_dir}}\growth\<session>-<need id>.json and run growth on it:
 
-1. **Look the signature up first. Never re-ask a recorded answer.**
+```
+node {{factory_dir}}\tools\growth.mjs handle {{repo_dir}} --need <need file> --effort {{effort}} --effort-dir {{effort_dir}} --session <session> --role <role>
+```
+
+It classifies the action against the current profile, then **looks the signature up in the repo's decisions file
+first** ({{decisions_file}}): a recorded answer is applied without asking Patrick, and the same signature is never
+asked twice. It prints JSON:
+
+1. **Settled** (`resolution` grantable, patrick_only or denied; no `pending`):
+   - denied or patrick_only: `ANSWER <need id>` saying so; the session doesn't do it (if the work needs a
+     patrick_only action, that becomes a Patrick-only gate question in your next batch).
+   - grantable and `needsNewAuthority` false: the session already holds the category: `ANSWER <need id>`.
+   - grantable and `needsNewAuthority` true: step 3. Authority never arrives by message.
+2. **`pending: true`**: no recorded answer. Ask Patrick, batched with everything else pending for him, and keep
+   asking until the answer is **clear**: allow or deny, the category, the scope (which targets) and the duration
+   (this effort only, or permanent for the repo). Then run the same command with his answer:
+   `--answer '{"answer":"allow","category":"E","scope":"...","duration":"effort"}' --by patrick`.
+   Only his words go in; never fill a part he didn't give. If it comes back `pending` again, its `followup` is the
+   next question for him (pass his reply with `--followup '<json>'`). A clear answer is recorded in the decisions
+   file and the next profile version is written (K, L or M answers go to `patrick_only`, never to a binding; deny
+   to `denied`). Show Patrick the profile diff; `.factory` changes are his to commit. Then go back to step 1 with
+   the result.
+3. **New authority version** when `needsNewAuthority` is true: the current grants plus the new one (K, L and M
+   are refused):
    ```
-   node -e "import(process.argv[1]+'/tools/decisions.mjs').then(async m=>console.log(JSON.stringify(await m.lookup(process.argv[2],process.argv[3],{effort:process.argv[4]}))))" {{factory_url}} {{repo_dir}} "<signature>" {{effort}}
+   node {{factory_dir}}\tools\profile.mjs render-authority {{repo_dir}} --effort {{effort}} --grants '<json>' --write {{effort_dir}}
    ```
-2. **Found:** apply it without asking Patrick.
-   - deny: `ANSWER <need id>` with the denial; the session doesn't do it.
-   - allow, and the profile already binds it to a category the session holds: `ANSWER <need id>`.
-   - allow, but it needs a binding or a category the session doesn't hold: new profile version + new authority
-     version (step 4), then resume the session as a copy with the new grant (step 5). Authority never arrives by
-     message.
-3. **Not found:** ask Patrick, batched with everything else pending for him (step 6). Keep asking until the answer
-   is **clear**: allow or deny, the category, the scope (which targets) and the duration (this effort only, or
-   permanent for the repo). Record it; an unclear answer is refused with a follow-up question, which you put to
-   Patrick in your next batch:
-   ```
-   node -e "import(process.argv[1]+'/tools/decisions.mjs').then(async m=>{try{console.log(JSON.stringify(await m.record(process.argv[2],JSON.parse(require('fs').readFileSync(process.argv[3],'utf8')))))}catch(e){console.log(JSON.stringify({error:e.code,followup:e.followup,missing:e.missing}))}})" {{factory_url}} {{repo_dir}} {{effort_dir}}\answer.json
-   ```
-   `answer.json`: `{"signature","question","answer":{"answer","category","scope","duration"},"answered_by":"patrick","profile_version":<N>,"effort":"{{effort}}"}`.
-4. **New versions** (only from Patrick's recorded answer, never from your own judgment): load the current profile
-   (`loadProfile`), add the binding (allow; with `decision: <signature>`, and for an effort-only answer a scope
-   naming this effort), or a `denied` entry (deny), or a `patrick_only` entry (K, L or M: these never become
-   bindings), and write it with `writeProfileVersion`. Then render the next authority file with `renderAuthority`
-   (the current grants plus the new one; K, L and M are refused) and write it with `writeAuthorityVersion` into
-   {{effort_dir}}. Show Patrick the profile diff. `.factory` changes are his to commit.
-5. **Resume as a copy** with the new grant: `claude --bg --resume <id> --name <same name> --add-dir {{effort_dir}} --permission-mode auto "<launch prompt naming the new authority version and categories>"`.
+   Then stop the session and **resume it as a copy** with the new grant:
+   `claude --bg --resume <id> --name <same name> --add-dir {{effort_dir}} --permission-mode auto "<launch prompt naming the new authority version and categories>"`.
    Record the new id; re-send the answer.
-6. Growth only adds or narrows bindings. Nothing raises a category on its own.
+4. Growth only adds or narrows bindings. Nothing raises a category on its own, and you never write a profile or
+   authority version except through these tools, from Patrick's recorded answers.
 
 ## Talking to Patrick
 
