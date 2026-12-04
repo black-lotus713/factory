@@ -23,6 +23,7 @@
         "granted_at": { "type": "string" },
         "requested_at": { "type": "string" },
         "priority": { "type": ["string", "number", "null"] },
+        "pid": { "type": "integer", "minimum": 1, "description": "Set when the holder is a process, not a claude agent: reconcile treats it as live while this process runs." },
         "blocked_since": { "type": ["string", "number", "null"] }
       }
     },

@@ -122,6 +122,10 @@ export async function request(home, opts = {}) {
   const { resource, kind, slots, holder, priority, max_hold_minutes } = opts;
   if (!resource || typeof resource !== 'string') throw fail('BAD_REQUEST', 'resource is required');
   if (!holder || !holder.session) throw fail('BAD_REQUEST', 'holder.session is required');
+  // A holder that is a process, not a claude agent (adopt apply, the dry run's setup, install), records its pid:
+  // reconcile then judges it by that process, not by the agents list (D44).
+  const pid = holder.pid == null ? null : Number(holder.pid);
+  if (pid != null && (!Number.isInteger(pid) || pid < 1)) throw fail('BAD_REQUEST', `holder.pid must be a positive integer, got ${holder.pid}`);
   return mutate(home, (ledger, ctx) => {
     const nowMs = Date.now();
     let res = ledger.resources[resource];
@@ -154,6 +158,7 @@ export async function request(home, opts = {}) {
       repo: holder.repo ?? null,
       requested_at: iso(nowMs),
       ...(priority != null ? { priority } : {}),
+      ...(pid != null ? { pid } : {}),
     };
     ctx.changed = true;
     const base = { at: iso(nowMs), resource, session: entry.session, effort: entry.effort, repo: entry.repo };
@@ -230,8 +235,20 @@ export async function revoke(home, { resource, session, reason, by } = {}) {
   });
 }
 
+/** Is the process alive? signal 0 only checks (EPERM: it exists, owned by someone else). */
+export function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
 /** Why a session is stale, or null if it's alive. Mutates entry.blocked_since. */
-function staleReason(entry, agent, nowMs, ctx) {
+function staleReason(entry, agent, nowMs, ctx, isAlive = pidAlive) {
+  // A process holder (recorded pid) is live exactly while its process is: the agents list doesn't know it.
+  if (Number.isInteger(entry.pid)) return isAlive(entry.pid) ? null : `holder process ${entry.pid} has exited`;
   if (!agent) return 'no agent session with this name';
   if (DEAD_STATUSES.has(agent.status)) return `agent status is ${agent.status}`;
   if (agent.state === 'blocked') {
@@ -252,7 +269,7 @@ function staleReason(entry, agent, nowMs, ctx) {
  * Compare the ledger with live agents. Stale holders and queued requests are revoked (logged)
  * and queues promoted. Holders past max_hold_minutes are reported as overdue, never revoked.
  */
-export async function reconcile(home, { agents = [], now } = {}) {
+export async function reconcile(home, { agents = [], now, isAlive = pidAlive } = {}) {
   const nowMs = now ?? Date.now();
   const byName = new Map();
   for (const a of agents) if (a && a.name) byName.set(a.name, a);
@@ -263,7 +280,7 @@ export async function reconcile(home, { agents = [], now } = {}) {
     for (const [id, res] of Object.entries(ledger.resources)) {
       for (const list of [res.holders, res.queue]) {
         for (const entry of [...list]) {
-          const reason = staleReason(entry, byName.get(entry.session), nowMs, ctx);
+          const reason = staleReason(entry, byName.get(entry.session), nowMs, ctx, isAlive);
           if (reason) {
             const r = revokeIn(id, res, entry.session, reason, 'reconcile', ctx, nowMs);
             if (r) revoked.push(r);
@@ -345,7 +362,8 @@ function parseArgs(argv) {
 
 const USAGE = `usage: node tools/leases.mjs <command> [--home DIR]
   request   --resource R --session S [--kind exclusive|counted] [--slots N] [--effort E] [--repo R]
-            [--priority integrator|N] [--max-hold MIN]
+            [--priority integrator|N] [--max-hold MIN] [--pid P]
+            (--pid: the holder is that process, not a claude agent; reconcile checks the process instead)
   release   --resource R --session S
   revoke    --resource R --session S --reason TEXT [--by WHO]
   reconcile [--agents-file FILE | --agents-json TEXT] [--now MS]   (default: runs claude agents --json --all)
@@ -379,7 +397,7 @@ async function main(argv) {
         slots: num(args.slots),
         max_hold_minutes: num(args['max-hold']),
         priority: pr == null ? undefined : (/^\d+$/.test(pr) ? Number(pr) : pr),
-        holder: { session: args.session, effort: args.effort, repo: args.repo },
+        holder: { session: args.session, effort: args.effort, repo: args.repo, pid: num(args.pid) },
       });
       break;
     }

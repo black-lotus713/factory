@@ -341,7 +341,8 @@ async function main(argv) {
     say(`factory worktree: ${wt.worktree} (branch ${wt.branch}${wt.created ? ', created' : ''})`);
     const holder = str('holder') || process.env.FACTORY_SESSION || `adopt-apply-${process.pid}`;
     // Fail closed: no lease (busy, pending factory merge, rebase conflict) => nothing written.
-    const lock = await acquireConfigLease(wt.worktree, { holder, home, base, remote });
+    // Held for this run only: record the pid so reconcile sees a live process, not a missing agent (D44).
+    const lock = await acquireConfigLease(wt.worktree, { holder, home, base, remote, pid: process.pid });
     say(`lease ${lock.resource} held by ${lock.holder}; sync with ${base}: ${lock.sync.action}`);
     let res;
     let c;
