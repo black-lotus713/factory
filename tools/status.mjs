@@ -10,6 +10,8 @@ import { validate, loadSchema } from './lib/jsonschema.mjs';
 import { signature } from './decisions.mjs';
 
 const SESSION_CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'N'];
+// Repo categories (O-Z, OO-ZZ) are also holdable; K, L and M never are.
+const holdable = (c) => SESSION_CATEGORIES.includes(c) || (typeof c === 'string' && /^[O-Z]{1,2}$/.test(c));
 const LOG_TEXT_MAX = 500;
 
 const snapFile = (dir, name) => path.join(dir, `${checkName(name)}.json`);
@@ -32,7 +34,7 @@ export function validateSnapshot(snap) {
   const cats = snap?.authority?.categories;
   if (Array.isArray(cats)) {
     for (const c of cats) {
-      if (!SESSION_CATEGORIES.includes(c) && !errors.some((e) => e.startsWith('/authority/categories'))) {
+      if (!holdable(c) && !errors.some((e) => e.startsWith('/authority/categories'))) {
         errors.push(`/authority/categories: ${JSON.stringify(c)} can never be held by a session`);
       }
     }

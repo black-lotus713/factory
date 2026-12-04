@@ -2,14 +2,28 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "factory/decision.schema.json",
   "title": "One line of <repo>/.factory/decisions.jsonl",
-  "description": "A clear answer from Patrick: allow/deny, category, scope, duration. Effort-scoped answers only match their effort but stay as history.",
+  "description": "A clear answer from Patrick: allow/deny, category, scope, duration. Effort-scoped answers only match their effort but stay as history. The category is a base letter A-N or a repo category id (O-Z, OO-ZZ); an answer may define a new repo category with new_category (Patrick only; tools/decisions.mjs checks that it is declared or defined).",
   "type": "object",
   "required": ["signature", "question", "answer", "category", "scope", "duration", "answered_by", "answered_at"],
   "properties": {
     "signature": { "type": "string", "pattern": "^\\S(.*\\S)?$" },
     "question": { "type": "string" },
     "answer": { "enum": ["allow", "deny"] },
-    "category": { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"] },
+    "category": {
+      "anyOf": [
+        { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"] },
+        { "type": "string", "pattern": "^[O-Z]{1,2}$" }
+      ]
+    },
+    "new_category": {
+      "type": "object",
+      "required": ["id", "name", "description"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[O-Z]{1,2}$" },
+        "name": { "type": "string", "pattern": "\\S" },
+        "description": { "type": "string", "pattern": "\\S" }
+      }
+    },
     "scope": {
       "anyOf": [
         { "type": "string", "pattern": "\\S" },

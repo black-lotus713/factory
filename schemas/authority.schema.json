@@ -17,7 +17,26 @@
       "additionalProperties": {
         "type": "array",
         "uniqueItems": true,
-        "items": { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "N"] }
+        "items": {
+          "anyOf": [
+            { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "N"] },
+            { "type": "string", "pattern": "^[O-Z]{1,2}$" }
+          ]
+        }
+      }
+    },
+    "repo_categories": {
+      "description": "The repo categories declared by the profile this file was rendered from. A grant may name only these beyond A-J and N.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[O-Z]{1,2}$" },
+          "name": { "type": "string" },
+          "description": { "type": "string" }
+        }
       }
     }
   }

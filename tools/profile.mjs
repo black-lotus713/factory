@@ -3,17 +3,38 @@
 // Both are immutable per version: a change is a new file, and every dir holding -vN files keeps
 // versions.json { file: sha256 } so an edited or missing version is detected.
 // K, L and M are Patrick-only, always: no binding, role grant or authority grant can carry them.
+// Repo categories (profile `categories`, ids O-Z then OO-ZZ) are an additive, always-grantable layer that
+// only Patrick's answers create; they are never K, L, M or a base letter.
 import path from 'node:path';
 import { readFileSync, readdirSync, existsSync, mkdirSync, openSync, writeSync, closeSync, fsyncSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteJson, readJson, sha256, codedError, retrySharing } from './lib/fsutil.mjs';
 import { validate, loadSchema } from './lib/jsonschema.mjs';
 import { parse as parseYaml, stringify as stringifyYaml } from './lib/yaml.mjs';
-import { signature } from './decisions.mjs';
+import { signature, isRepoCategoryId } from './decisions.mjs';
 
 export const ALL_CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
 export const PATRICK_ONLY = ['K', 'L', 'M'];
 export const SESSION_CATEGORIES = ALL_CATEGORIES.filter((c) => !PATRICK_ONLY.includes(c));
+export { isRepoCategoryId };
+
+/** Repo category ids a profile declares (valid ids only). */
+export function repoCategoryIds(profile) {
+  return (Array.isArray(profile?.categories) ? profile.categories : []).map((c) => c?.id).filter(isRepoCategoryId);
+}
+
+/** Categories a session may hold in this repo: the base session categories plus the declared repo categories. */
+export function grantableCategories(profile) {
+  return [...SESSION_CATEGORIES, ...repoCategoryIds(profile)];
+}
+
+/** Next unused repo category id: O..Z, then OO, OP, ... ZZ. */
+export function nextCategoryId(profile) {
+  const used = new Set(repoCategoryIds(profile));
+  const letters = 'OPQRSTUVWXYZ'.split('');
+  for (const id of [...letters, ...letters.flatMap((a) => letters.map((b) => a + b))]) if (!used.has(id)) return id;
+  throw codedError('NO_CATEGORY_ID', 'all repo category ids are used');
+}
 
 const VERSIONED_RE = /^(profile-v(\d+)\.yaml|authority-v(\d+)\.md)$/;
 const VERSIONS_FILE = 'versions.json';
@@ -26,17 +47,32 @@ export const factoryDir = (repoDir) => path.join(repoDir, '.factory');
 export function validateProfile(p) {
   const errors = [...validate(loadSchema('profile'), p).errors];
   if (!p || typeof p !== 'object') return { ok: false, errors };
-  // Explicit K/L/M checks, independent of the schema file.
+  // Repo categories: valid, unique ids that are never a base letter (so never K, L or M).
+  const declared = new Set();
+  (Array.isArray(p.categories) ? p.categories : []).forEach((c, i) => {
+    const id = c?.id;
+    if (ALL_CATEGORIES.includes(id)) errors.push(`/categories/${i}: ${id} is a base category; repo categories never redefine A-N, K, L or M`);
+    else if (!isRepoCategoryId(id)) errors.push(`/categories/${i}: id ${JSON.stringify(id)} must be one or two letters from O to Z`);
+    else if (declared.has(id)) errors.push(`/categories/${i}: duplicate category id ${id}`);
+    else declared.add(id);
+  });
+  const grantable = (c) => SESSION_CATEGORIES.includes(c) || declared.has(c);
+  // Explicit K/L/M checks, independent of the schema file; unknown categories fail too.
   (Array.isArray(p.bindings) ? p.bindings : []).forEach((b, i) => {
     if (PATRICK_ONLY.includes(b?.category)) errors.push(`/bindings/${i}: ${b.category} is Patrick-only and can never be bound for sessions`);
+    else if (!grantable(b?.category)) errors.push(`/bindings/${i}: unknown category ${JSON.stringify(b?.category)} (not A-J, N or a declared repo category)`);
   });
   if (p.role_grants && typeof p.role_grants === 'object') {
     for (const [role, cats] of Object.entries(p.role_grants)) {
       for (const c of Array.isArray(cats) ? cats : []) {
         if (PATRICK_ONLY.includes(c)) errors.push(`/role_grants/${role}: ${c} can never be granted to a session`);
+        else if (!grantable(c)) errors.push(`/role_grants/${role}: unknown category ${JSON.stringify(c)}`);
       }
     }
   }
+  (Array.isArray(p.denied) ? p.denied : []).forEach((e, i) => {
+    if (e && !ALL_CATEGORIES.includes(e.category) && !declared.has(e.category)) errors.push(`/denied/${i}: unknown category ${JSON.stringify(e.category)}`);
+  });
   (Array.isArray(p.patrick_only) ? p.patrick_only : []).forEach((e, i) => {
     if (e && !PATRICK_ONLY.includes(e.category)) errors.push(`/patrick_only/${i}: only K, L or M belong here, got ${JSON.stringify(e.category)}`);
   });
@@ -85,7 +121,8 @@ export function classify(profile, action, { effort } = {}) {
   const dn = (profile?.denied || []).find((e) => matches(e, sig));
   if (dn) return { resolution: 'denied', category: dn.category, entry: dn, signature: sig };
   const b = (profile?.bindings || []).find((e) => bindingApplies(e, effort) && matches(e, sig));
-  if (b && SESSION_CATEGORIES.includes(b.category)) return { resolution: 'grantable', category: b.category, entry: b, signature: sig };
+  // Only base session categories and declared repo categories grant; anything else holds (fail closed).
+  if (b && grantableCategories(profile).includes(b.category)) return { resolution: 'grantable', category: b.category, entry: b, signature: sig };
   return { resolution: 'hold', category: null, entry: null, signature: sig };
 }
 
@@ -178,13 +215,13 @@ export function loadProfile(repoDir) {
 
 // ---------- authority files ----------
 
-function checkGrants(grants) {
+function checkGrants(grants, repoIds = []) {
   if (!grants || typeof grants !== 'object' || Array.isArray(grants)) throw codedError('INVALID_GRANT', 'grants must be an object of { session or role: [categories] }');
   for (const [who, cats] of Object.entries(grants)) {
     if (!Array.isArray(cats)) throw codedError('INVALID_GRANT', `grants.${who} must be a list of categories`);
     for (const c of cats) {
       if (PATRICK_ONLY.includes(c)) throw codedError('FORBIDDEN_GRANT', `${c} is Patrick-only and can never be granted (grants.${who})`);
-      if (!SESSION_CATEGORIES.includes(c)) throw codedError('INVALID_GRANT', `unknown category ${JSON.stringify(c)} in grants.${who}`);
+      if (!SESSION_CATEGORIES.includes(c) && !repoIds.includes(c)) throw codedError('INVALID_GRANT', `unknown category ${JSON.stringify(c)} in grants.${who}`);
     }
   }
 }
@@ -197,7 +234,7 @@ const scopeText = (s) => [].concat(s).map(md).join('; ');
  * The machine-readable part is the single ```json block.
  */
 export function renderAuthority(profile, { effort, version, grants, profile_version } = {}) {
-  checkGrants(grants);
+  checkGrants(grants, repoCategoryIds(profile));
   if (!Number.isInteger(version) || version < 1) throw codedError('INVALID_AUTHORITY', 'version must be a positive integer');
   if (typeof effort !== 'string' || !effort.trim()) throw codedError('INVALID_AUTHORITY', 'effort is required');
   const data = {
@@ -207,6 +244,9 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
     profile_version: profile_version ?? profile?.version ?? null,
     grants: Object.fromEntries(Object.entries(grants).map(([k, v]) => [k, [...new Set(v)]])),
   };
+  const repoCats = (profile?.categories || []).filter((c) => isRepoCategoryId(c?.id))
+    .map((c) => ({ id: c.id, name: String(c.name), description: String(c.description) }));
+  if (repoCats.length) data.repo_categories = repoCats;
   const v = validate(loadSchema('authority'), data);
   if (!v.ok) throw codedError('INVALID_AUTHORITY', v.errors.join('; '), { errors: v.errors });
 
@@ -223,6 +263,12 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   out.push(JSON.stringify(data, null, 2));
   out.push('```');
   out.push('');
+  if (repoCats.length) {
+    out.push('## Repo categories (defined by Patrick for this repo; never K, L or M)');
+    out.push('');
+    for (const c of repoCats) out.push(`- ${c.id}: ${md(c.name)}: ${md(c.description)}`);
+    out.push('');
+  }
   out.push('## What the categories cover in this repo');
   out.push('');
   // Bindings scoped to another effort have expired here: never list them as covered.
@@ -252,7 +298,10 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   return out.join('\n');
 }
 
-/** Validate an authority file's text: exactly one ```json block, valid shape, no K/L/M grant. */
+/**
+ * Validate an authority file's text: exactly one ```json block, valid shape, no K/L/M grant. Grants name base
+ * session categories or repo categories the block itself declares in repo_categories.
+ */
 export function validateAuthority(text) {
   const errors = [];
   const blocks = [...String(text).matchAll(/^```json[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm)];
@@ -264,10 +313,18 @@ export function validateAuthority(text) {
     return { ok: false, errors: [`json block does not parse: ${err.message}`], data: null };
   }
   errors.push(...validate(loadSchema('authority'), data).errors);
+  const repoIds = (Array.isArray(data?.repo_categories) ? data.repo_categories : []).map((c) => c?.id);
+  repoIds.forEach((id, i) => {
+    if (ALL_CATEGORIES.includes(id) || !isRepoCategoryId(id)) errors.push(`/repo_categories/${i}: ${JSON.stringify(id)} is not a repo category id`);
+    else if (repoIds.indexOf(id) !== i) errors.push(`/repo_categories/${i}: duplicate ${id}`);
+  });
   if (data && typeof data.grants === 'object' && data.grants) {
     for (const [who, cats] of Object.entries(data.grants)) {
       for (const c of Array.isArray(cats) ? cats : []) {
         if (PATRICK_ONLY.includes(c)) errors.push(`/grants/${who}: ${c} is Patrick-only and can never be granted`);
+        else if (!SESSION_CATEGORIES.includes(c) && !(isRepoCategoryId(c) && repoIds.includes(c))) {
+          errors.push(`/grants/${who}: unknown category ${JSON.stringify(c)}`);
+        }
       }
     }
   }

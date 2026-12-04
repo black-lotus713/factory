@@ -2,17 +2,25 @@
 // Decisions file: <repo>/.factory/decisions.jsonl, one clear answer from Patrick per line.
 // The orchestrator looks a signature up here before asking, so nothing is asked twice.
 // A clear answer has all four parts: allow/deny, category, scope, duration.
+// The category is a base letter A-N, or a repo category (O-Z, then OO-ZZ) that the repo profile declares or
+// that the answer itself defines with `new_category: { id, name, description }` (Patrick only; never K/L/M).
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { appendLine, readJsonl, codedError } from './lib/fsutil.mjs';
 import { validate, loadSchema } from './lib/jsonschema.mjs';
 
 export const CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
+/** Repo category ids: one or two letters from O to Z (O..Z, then OO..ZZ). Never a base letter, never K/L/M. */
+export const REPO_CATEGORY_RE = /^[O-Z]{1,2}$/;
+export const isRepoCategoryId = (id) => typeof id === 'string' && REPO_CATEGORY_RE.test(id);
+/** Only Patrick creates a repo category: an answer carrying new_category must be answered_by one of these. */
+export const PATRICK_ANSWERERS = ['patrick', 'patrick-direct'];
 const PARTS = ['answer', 'category', 'scope', 'duration'];
 
 const PART_TEXT = {
   answer: 'the answer: allow or deny',
   category: 'the category: one base category letter A to N',
+  new_category: 'a complete new category definition: new_category { id (O to Z, then OO to ZZ, not yet used), name, description }, with category set to that id',
   scope: 'the scope: which targets it covers (e.g. "that app only")',
   duration: 'the duration: this effort only ("effort") or permanent for the repo ("permanent")',
 };
@@ -28,11 +36,11 @@ export function signature(input) {
   return norm(`${input.verb ?? ''} ${input.target ?? ''}`);
 }
 
-function validPart(part, a) {
+function validPart(part, a, known) {
   const v = a?.[part];
   switch (part) {
     case 'answer': return v === 'allow' || v === 'deny';
-    case 'category': return typeof v === 'string' && CATEGORIES.includes(v);
+    case 'category': return typeof v === 'string' && (CATEGORIES.includes(v) || (!!known && known.includes(v)));
     case 'scope':
       if (typeof v === 'string') return v.trim().length > 0;
       return Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === 'string' && s.trim().length > 0);
@@ -41,22 +49,63 @@ function validPart(part, a) {
   }
 }
 
-/** Is the answer clear? Lists missing/invalid parts and a follow-up question naming each. */
-export function checkClear(answer) {
-  const missing = PARTS.filter((p) => !validPart(p, answer));
+function partText(part, known) {
+  if (part !== 'category' || !known) return PART_TEXT[part];
+  return `the category: a base category letter A to N${known.length ? `, a repo category of this repo (${known.join(', ')})` : ''}, `
+    + 'or a new repo category Patrick defines (new_category: id, name, description)';
+}
+
+/**
+ * Is the answer clear? Lists missing/invalid parts and a follow-up question naming each.
+ * opts.categories: the repo category ids the profile declares. Without it only A-N are categories.
+ */
+export function checkClear(answer, opts) {
+  const known = Array.isArray(opts?.categories) ? opts.categories.filter(isRepoCategoryId) : null;
+  const missing = PARTS.filter((p) => !validPart(p, answer, known));
   if (!missing.length) return { clear: true, missing: [], followup: null };
-  const followup = `The answer is not clear yet. Please give ${missing.map((m) => PART_TEXT[m]).join('; ')}.`;
+  const followup = `The answer is not clear yet. Please give ${missing.map((m) => partText(m, known)).join('; ')}.`;
+  return { clear: false, missing, followup };
+}
+
+/** Problems with a new_category definition (empty list = valid). known: ids the profile already declares. */
+export function newCategoryErrors(def, known = []) {
+  if (!def || typeof def !== 'object' || Array.isArray(def)) return ['new_category must be an object { id, name, description }'];
+  const errors = [];
+  if (!isRepoCategoryId(def.id)) errors.push(`new_category.id ${JSON.stringify(def.id)} must be one or two letters from O to Z (base letters A-N, and so K, L and M, are never repo categories)`);
+  else if (known.includes(def.id)) errors.push(`new_category.id ${def.id} is already a repo category of this repo`);
+  for (const k of ['name', 'description']) {
+    if (typeof def[k] !== 'string' || !def[k].trim()) errors.push(`new_category.${k} is required`);
+  }
+  return errors;
+}
+
+/**
+ * checkClear plus a new_category definition, if the answer carries one: the defined id then counts as a
+ * category, and it must be the answer's category. opts.categories as in checkClear.
+ */
+export function checkAnswer(answer, opts) {
+  const given = Array.isArray(opts?.categories) ? opts.categories.filter(isRepoCategoryId) : null;
+  if (answer?.new_category === undefined) return checkClear(answer, opts);
+  const known = given || [];
+  const bad = newCategoryErrors(answer.new_category, known).length > 0 || answer.category !== answer.new_category.id;
+  const c = checkClear(answer, { categories: bad ? known : [...known, answer.new_category.id] });
+  const missing = [...c.missing, ...(bad ? ['new_category'] : [])];
+  if (!missing.length) return { clear: true, missing: [], followup: null };
+  const followup = `The answer is not clear yet. Please give ${missing.map((m) => partText(m, known)).join('; ')}.`;
   return { clear: false, missing, followup };
 }
 
 /** Append one clear answer. Throws UNCLEAR_ANSWER (with .followup, .missing) and appends nothing otherwise. */
-export function record(repoDir, { signature: sig, question, answer, answered_by, profile_version = null, effort = null, now } = {}) {
-  const c = checkClear(answer);
+export function record(repoDir, { signature: sig, question, answer, answered_by, profile_version = null, effort = null, now, categories } = {}) {
+  const c = checkAnswer(answer, categories === undefined ? undefined : { categories });
   if (!c.clear) throw codedError('UNCLEAR_ANSWER', c.followup, { followup: c.followup, missing: c.missing });
   if (typeof answered_by !== 'string' || !answered_by.trim()) throw codedError('MISSING_ANSWERED_BY', 'record requires answered_by');
   const s = signature(sig);
   if (!s) throw codedError('BAD_SIGNATURE', 'empty signature');
   if (answer.duration === 'effort' && !effort) throw codedError('MISSING_EFFORT', 'an effort-scoped answer needs the effort');
+  if (answer.new_category !== undefined && !PATRICK_ANSWERERS.includes(answered_by)) {
+    throw codedError('NOT_PATRICK', `only Patrick creates a repo category (answered_by ${JSON.stringify(answered_by)})`);
+  }
   const { answer: verdict, category, scope, duration, ...extra } = answer;
   const at = now ? new Date(now).toISOString() : new Date().toISOString();
   const entry = {
@@ -104,8 +153,9 @@ export function lookup(repoDir, sig, { effort } = {}) {
  * (or null/undefined for "no answer": throws NO_ANSWER).
  */
 export async function resolve(repoDir, { signature: sig, question, proposed } = {}, {
-  ask, effort = null, answered_by, profile_version = null, maxRounds = 5,
+  ask, effort = null, answered_by, profile_version = null, maxRounds = 5, categories,
 } = {}) {
+  const copts = categories === undefined ? undefined : { categories };
   const s = signature(sig);
   const found = lookup(repoDir, s, { effort });
   if (found) return { source: 'decisions', entry: found, asked: 0 };
@@ -114,22 +164,24 @@ export async function resolve(repoDir, { signature: sig, question, proposed } = 
   let merged = {};
   let missing = [];
   let text = question;
+  let followup = null; // the last follow-up question, carried on NO_ANSWER so the caller can ask it
   let kind = 'question';
   for (let asked = 1; asked <= maxRounds; asked++) {
     const reply = await ask({ signature: s, text, kind, missing, question, proposed });
-    if (reply == null) throw codedError('NO_ANSWER', `no answer for "${s}"`, { signature: s, asked, missing });
+    if (reply == null) throw codedError('NO_ANSWER', `no answer for "${s}"`, { signature: s, asked, missing, followup });
     for (const [k, v] of Object.entries(reply)) if (v !== undefined) merged[k] = v;
-    const c = checkClear(merged);
+    const c = checkAnswer(merged, copts);
     if (c.clear) {
       const by = reply.answered_by || merged.answered_by || answered_by;
       const { answered_by: _drop, ...answerObj } = merged;
-      const entry = record(repoDir, { signature: s, question, answer: answerObj, answered_by: by, profile_version, effort });
+      const entry = record(repoDir, { signature: s, question, answer: answerObj, answered_by: by, profile_version, effort, categories });
       return { source: 'patrick', entry, asked };
     }
     // Drop invalid values so a follow-up reply that omits them doesn't inherit garbage.
     for (const m of c.missing) delete merged[m];
     missing = c.missing;
     kind = 'followup';
+    followup = c.followup;
     text = `${c.followup} (Question was: ${question})`;
     if (asked === maxRounds) {
       throw codedError('UNCLEAR_ANSWER', c.followup, { followup: c.followup, missing: c.missing, signature: s, asked });
@@ -154,11 +206,16 @@ function parseArgs(argv) {
   return { pos, flags };
 }
 
+const catsFlag = (flags) => (typeof flags.categories === 'string'
+  ? { categories: flags.categories.split(',').map((c) => c.trim()).filter(Boolean) } : undefined);
+
 const USAGE = `usage:
   decisions.mjs lookup <repo> "<verb target>" [--effort E]
-  decisions.mjs check '<answer json>'
+  decisions.mjs check '<answer json>' [--categories O,P]
   decisions.mjs record <repo> "<verb target>" --question "..." --answer allow|deny --category X
                 --scope "..." --duration effort|permanent --by WHO [--effort E] [--profile-version N]
+                [--categories O,P] [--new-category '{"id":"O","name":"...","description":"..."}']
+  --categories: the repo category ids the profile declares (a new category is defined only by Patrick)
   decisions.mjs list <repo>
   decisions.mjs signature "<verb>" "<target>"`;
 
@@ -175,18 +232,20 @@ function main(argv) {
       return e ? 0 : 1;
     }
     case 'check': {
-      const c = checkClear(JSON.parse(pos[0]));
+      const c = checkAnswer(JSON.parse(pos[0]), catsFlag(flags));
       console.log(JSON.stringify(c, null, 2));
       return c.clear ? 0 : 1;
     }
     case 'record': {
       const answer = {};
       for (const k of ['answer', 'category', 'scope', 'duration']) if (typeof flags[k] === 'string') answer[k] = flags[k];
+      if (typeof flags['new-category'] === 'string') answer.new_category = JSON.parse(flags['new-category']);
       const pv = flags['profile-version'];
       const e = record(pos[0], {
         signature: pos[1], question: flags.question, answer, answered_by: flags.by,
         effort: typeof flags.effort === 'string' ? flags.effort : null,
         profile_version: typeof pv === 'string' ? Number(pv) : null,
+        categories: catsFlag(flags)?.categories,
       });
       console.log(JSON.stringify(e, null, 2));
       return 0;

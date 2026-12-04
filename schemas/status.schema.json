@@ -76,10 +76,18 @@
   },
   "$defs": {
     "sessionCategory": {
-      "description": "Base categories a session may hold. K, L and M are Patrick-only, always.",
-      "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "N"]
+      "description": "Categories a session may hold: base A-J and N, or a repo category id (O-Z, OO-ZZ). K, L and M are Patrick-only, always.",
+      "anyOf": [
+        { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "N"] },
+        { "type": "string", "pattern": "^[O-Z]{1,2}$" }
+      ]
     },
-    "category": { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"] },
+    "category": {
+      "anyOf": [
+        { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"] },
+        { "type": "string", "pattern": "^[O-Z]{1,2}$" }
+      ]
+    },
     "state": {
       "enum": ["launching", "planning", "building", "checking", "waiting_resource", "waiting_decision",
                "held_for_patrick", "blocked_env", "ready_for_integration", "escalated", "done", "failed",
