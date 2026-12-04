@@ -11,14 +11,27 @@
 //   - the worktree's branch is not `factory/*` (or HEAD is detached);
 //   - the branch is main, master, or the remote's default branch;
 //   - anything is already staged outside `.factory/`;
-//   - after staging with the explicit pathspec `-- .factory`, anything staged is outside `.factory/`.
+//   - after staging with the explicit pathspec `-- .factory`, anything staged is outside `.factory/`;
+//   - the holder doesn't hold factory-config:<repo>, or the branch lacks the gate's `.factory/` changes;
+//   - on factory/<effort>, the effort's authority file doesn't state factory_commit: ["orchestrator"].
 // Push (only with --push) uses the explicit refspec refs/heads/factory/<name>:refs/heads/factory/<name>,
 // never a bare `git push`, never --force, and refuses a target that is main, master or the default branch.
+//
+// Concurrent efforts on one repo (D34): every write of a profile version or decisions line in a factory worktree,
+// and every commit here, needs the exclusive machine-wide lease `factory-config:<repo>` (tools/leases.mjs ledger
+// in FACTORY_HOME). `lock` takes it and brings factory/<name> up to date with the gate's `.factory/` (fast-forward,
+// or rebase of commits not yet pushed); a rebase conflict aborts and holds for Patrick (never resolved here).
+// `commit --push` releases it after the push; `unlock` releases it when nothing was written.
+//
+// Authority (D35): a commit on factory/<effort> needs the effort's authority file (<effort dir>, the worktree's
+// parent) to state `factory_commit: ["orchestrator"]`. factory/adopt (Patrick's tuning step) has no effort authority.
 import path from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { codedError } from './lib/fsutil.mjs';
+import { codedError, appendLine } from './lib/fsutil.mjs';
+import { request as leaseRequest, release as leaseRelease, readLedger } from './leases.mjs';
+import { loadAuthority, hasFactoryCommitRight } from './profile.mjs';
 
 export const BRANCH_PREFIX = 'factory/';
 export const FACTORY_PATH = '.factory';
@@ -115,13 +128,180 @@ export function assertFactoryBranch(wt, { remote = 'origin' } = {}) {
   return branch;
 }
 
+// ---------- the factory-config lease (D34) ----------
+
+/** The exclusive machine-wide lease serialising `.factory` writes of one repo. */
+export const configResource = (repoName) => `factory-config:${repoName}`;
+
+/** The repo name of a checkout or worktree: basename of the main checkout (git common dir's parent). */
+export function repoNameOf(wt) {
+  const common = git(wt, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out;
+  return path.basename(common).toLowerCase() === '.git' ? path.basename(path.dirname(common)) : path.basename(common).replace(/\.git$/i, '');
+}
+
+const hasRemote = (cwd, remote) => git(cwd, ['remote', 'get-url', remote], { allowFail: true }).code === 0;
+const isAncestor = (cwd, a, b) => git(cwd, ['merge-base', '--is-ancestor', a, b], { allowFail: true }).code === 0;
+/** Commits reachable from `ref` but from none of `not`, touching .factory (at most one listed). */
+const factoryCommits = (cwd, ref, not) => git(cwd, ['rev-list', '--max-count=1', ref, '--not', ...not, '--', FACTORY_PATH]).out;
+
+/** The gate ref to compare against: <remote>/<base> if known, else local <base>. */
+function gateRef(cwd, { base = 'gate', remote = 'origin' } = {}) {
+  if (refExists(cwd, `refs/remotes/${remote}/${base}`)) return `refs/remotes/${remote}/${base}`;
+  if (refExists(cwd, `refs/heads/${base}`)) return `refs/heads/${base}`;
+  throw codedError('NO_BASE', `no branch ${base} (local or ${remote}/${base}) to bring the factory branch up to date with`);
+}
+
+/** Where the mechanics are logged: <FACTORY_HOME>\machine\factory-config.log.jsonl (leases.log.jsonl has the lease itself). */
+export const configLogPath = (home) => path.join(factoryHome(home), 'machine', 'factory-config.log.jsonl');
+function logConfig(home, entry) {
+  try { appendLine(configLogPath(home), { at: new Date().toISOString(), ...entry }); } catch { /* the log never blocks */ }
+}
+
 /**
- * Commit `.factory/` in a factory worktree; optionally push the branch with an explicit refspec.
- * Returns { branch, worktree, committed, commit, files, pushed }.
+ * Is the factory branch missing any of the gate's `.factory/` changes, or is another factory branch carrying
+ * `.factory/` commits that are in neither the gate nor this branch? Returns { gate, missing, pending }.
  */
-export function commitFactory(wt, { message, push = false, remote = 'origin' } = {}) {
+export function factoryState(wt, { base = 'gate', remote = 'origin' } = {}) {
+  const branch = assertFactoryBranch(wt, { remote });
+  const gate = gateRef(wt, { base, remote });
+  const missing = !!factoryCommits(wt, gate, ['HEAD']);
+  const own = new Set([`refs/heads/${branch}`, `refs/remotes/${remote}/${branch}`]);
+  const refs = zlist(git(wt, ['for-each-ref', '--format=%(refname)%00', 'refs/heads/factory/', `refs/remotes/${remote}/factory/`]).out)
+    .map((r) => r.trim()).filter((r) => r && !own.has(r) && r !== gate);
+  const pending = refs.filter((r) => !!factoryCommits(wt, r, [gate, 'HEAD']));
+  return { branch, gate, missing, pending };
+}
+
+/**
+ * Bring factory/<name> (checked out in wt) up to date with the gate's `.factory/`: nothing to do, a fast-forward,
+ * or a rebase of commits not pushed yet. Refuses (nothing changed) when another factory branch is not merged into
+ * the gate yet, when pushed commits would have to be rewritten, or the worktree is dirty. A rebase conflict is
+ * aborted: REBASE_CONFLICT, hold for Patrick. Returns { action: 'none'|'fast-forward'|'rebase', gate }.
+ */
+export function syncWithGate(wt, { base = 'gate', remote = 'origin' } = {}) {
+  wt = path.resolve(wt);
+  if (hasRemote(wt, remote)) git(wt, ['fetch', '-q', remote]);
+  const { branch, gate, missing, pending } = factoryState(wt, { base, remote });
+  if (pending.length) {
+    throw codedError('PENDING_FACTORY_MERGE', `other factory branches carry .factory changes not yet in ${base}: ${pending.join(', ')}. `
+      + `The integrator merges them into ${base} first (or Patrick settles them); then lock again`, { pending });
+  }
+  if (!missing) return { action: 'none', gate };
+  if (git(wt, ['status', '--porcelain']).out) {
+    throw codedError('DIRTY_WORKTREE', `${wt} has uncommitted changes and ${branch} lacks .factory changes from ${base}: refused`);
+  }
+  if (isAncestor(wt, 'HEAD', gate)) {
+    git(wt, ['merge', '-q', '--ff-only', gate]);
+    return { action: 'fast-forward', gate };
+  }
+  const pushed = `refs/remotes/${remote}/${branch}`;
+  if (refExists(wt, pushed) && !isAncestor(wt, pushed, gate)) {
+    throw codedError('NEEDS_GATE_MERGE', `${branch} has pushed commits not in ${base}; rebasing would rewrite them (no force push). `
+      + `The integrator merges ${branch} into ${base} first; then lock again`);
+  }
+  const r = git(wt, ['rebase', '-q', gate], { allowFail: true });
+  if (r.code !== 0) {
+    git(wt, ['rebase', '--abort'], { allowFail: true });
+    throw codedError('REBASE_CONFLICT', `rebasing ${branch} onto ${base} conflicts inside ${FACTORY_PATH}/; aborted, nothing changed. `
+      + `Never resolved by a session (M): hold for Patrick. ${r.err || r.out}`.trim());
+  }
+  return { action: 'rebase', gate };
+}
+
+const holderOf = (holder) => (typeof holder === 'string' && holder.trim() ? holder.trim() : (process.env.FACTORY_SESSION || '').trim() || null);
+
+/**
+ * Take the exclusive lease factory-config:<repo> for `holder` (a session name; default FACTORY_SESSION) and bring
+ * the worktree's factory branch up to date with the gate. Not obtainable at once => LEASE_BUSY (the request is
+ * withdrawn); a failed sync releases the lease again. Returns { resource, holder, branch, sync }.
+ */
+export async function acquireConfigLease(wt, { holder, home, base = 'gate', remote = 'origin' } = {}) {
+  wt = path.resolve(wt);
+  const who = holderOf(holder);
+  if (!who) throw codedError('NO_HOLDER', 'the factory-config lease needs a holder: --holder <session name> (or FACTORY_SESSION)');
+  const branch = assertFactoryBranch(wt, { remote });
+  const repo = repoNameOf(wt);
+  const resource = configResource(repo);
+  const effort = branch.slice(BRANCH_PREFIX.length);
+  const r = await leaseRequest(home, { resource, kind: 'exclusive', holder: { session: who, effort, repo } });
+  if (r.status !== 'granted') {
+    await leaseRelease(home, { resource, session: who });
+    const res = (await readLedger(home)).resources[resource];
+    const by = (res?.holders || []).map((h) => `${h.session} (effort ${h.effort})`).join(', ') || 'another session';
+    logConfig(home, { kind: 'lock_busy', repo, branch, holder: who, held_by: by });
+    throw codedError('LEASE_BUSY', `${resource} is held by ${by}; not obtainable now. Try again after it is released`);
+  }
+  let sync;
+  try {
+    sync = syncWithGate(wt, { base, remote });
+  } catch (err) {
+    await leaseRelease(home, { resource, session: who });
+    logConfig(home, { kind: 'sync_refused', repo, branch, holder: who, code: err.code, message: err.message });
+    throw err;
+  }
+  logConfig(home, { kind: 'lock', repo, branch, holder: who, sync: sync.action, gate: sync.gate, head: git(wt, ['rev-parse', 'HEAD']).out });
+  return { resource, holder: who, branch, sync };
+}
+
+/**
+ * Refuse (LEASE_NOT_HELD) unless `holder` holds factory-config:<repo> and the factory branch has every `.factory/`
+ * change of the gate (as of the last fetch). Called before any profile version or decisions line is written and
+ * before every commit. Returns { resource, holder, branch }.
+ */
+export async function assertConfigLease(wt, { holder, home, base = 'gate', remote = 'origin' } = {}) {
   wt = path.resolve(wt);
   const branch = assertFactoryBranch(wt, { remote });
+  const who = holderOf(holder);
+  const resource = configResource(repoNameOf(wt));
+  const res = (await readLedger(home)).resources[resource];
+  if (!who || !(res?.holders || []).some((h) => h.session === who)) {
+    throw codedError('LEASE_NOT_HELD', `${who ? `${who} does not hold` : 'no holder given for'} ${resource}: nothing written. `
+      + `Take it first: factory-commit.mjs lock <repo> --name <effort> --holder <session>`);
+  }
+  if (factoryState(wt, { base, remote }).missing) {
+    throw codedError('STALE_FACTORY_BRANCH', `${branch} lacks .factory changes from ${base}: lock again to bring it up to date; nothing written`);
+  }
+  return { resource, holder: who, branch };
+}
+
+/** Release factory-config:<repo> held by `holder` (idempotent). */
+export async function releaseConfigLease(wt, { holder, home } = {}) {
+  wt = path.resolve(wt);
+  const who = holderOf(holder);
+  if (!who) throw codedError('NO_HOLDER', 'unlock needs --holder <session name> (or FACTORY_SESSION)');
+  const repo = repoNameOf(wt);
+  const r = await leaseRelease(home, { resource: configResource(repo), session: who });
+  logConfig(home, { kind: 'unlock', repo, holder: who, released: r.released });
+  return { resource: configResource(repo), holder: who, released: r.released };
+}
+
+/** The effort's authority must state factory_commit: ["orchestrator"] (D35). factory/adopt has no effort authority. */
+export function assertFactoryCommitRight(branch, effortDir) {
+  if (branch === `${BRANCH_PREFIX}adopt`) return null;
+  let auth;
+  try {
+    auth = loadAuthority(effortDir);
+  } catch (err) {
+    throw codedError('NO_FACTORY_COMMIT_RIGHT', `authority in ${effortDir} is unreadable (${err.code || err.message}): nothing committed`);
+  }
+  if (!auth) throw codedError('NO_FACTORY_COMMIT_RIGHT', `no authority file in ${effortDir}: nothing on ${branch} is committed without one`);
+  if (!hasFactoryCommitRight(auth.data)) {
+    throw codedError('NO_FACTORY_COMMIT_RIGHT', `${auth.path} does not state factory_commit: ["orchestrator"]: nothing committed`);
+  }
+  return auth.path;
+}
+
+/**
+ * Commit `.factory/` in a factory worktree; optionally push the branch with an explicit refspec.
+ * Needs the factory-config lease (holder) and, for factory/<effort>, the authority right (effortDir, default the
+ * worktree's parent). After a successful push the lease is released.
+ * Returns { branch, worktree, committed, commit, files, pushed, lease }.
+ */
+export async function commitFactory(wt, { message, push = false, remote = 'origin', base = 'gate', holder, home, effortDir } = {}) {
+  wt = path.resolve(wt);
+  const branch = assertFactoryBranch(wt, { remote });
+  assertFactoryCommitRight(branch, effortDir || path.dirname(wt));
+  const lease = await assertConfigLease(wt, { holder, home, base, remote });
   const staged = () => zlist(git(wt, ['diff', '--cached', '--name-only', '-z']).out);
   const before = staged().filter((p) => !inFactory(p));
   if (before.length) throw codedError('OTHER_STAGED', `staged changes outside ${FACTORY_PATH}/ in ${wt}: ${before.join(', ')}; nothing committed`);
@@ -150,7 +330,10 @@ export function commitFactory(wt, { message, push = false, remote = 'origin' } =
     commit = git(wt, ['rev-parse', 'HEAD']).out;
   }
   const pushed = push ? pushFactory(wt, { remote }) : null;
-  return { branch, worktree: wt, committed: !!commit, commit, files, pushed };
+  logConfig(home, { kind: 'commit', repo: repoNameOf(wt), branch, holder: lease.holder, commit, files, pushed: !!pushed });
+  // Commit + push done: the next write (any effort) may take the lease. Without --push it stays held.
+  const released = pushed ? (await releaseConfigLease(wt, { holder: lease.holder, home })).released : false;
+  return { branch, worktree: wt, committed: !!commit, commit, files, pushed, lease: released ? 'released' : 'held' };
 }
 
 /** Push the worktree's factory branch to the same name on the remote. Explicit refspec, no force. */
@@ -187,33 +370,51 @@ const USAGE = `usage:
         print the factory worktree path for factory/N (<FACTORY_HOME>\\efforts\\<repo>\\N\\factory-wt)
   factory-commit.mjs ensure <repo> --name N [--base gate] [--remote origin] [--home H]
         create branch factory/N (from the base, default gate) and its worktree if missing; print the path
-  factory-commit.mjs commit <repo> --name N [-m "message"] [--push] [--base gate] [--remote origin] [--home H]
+  factory-commit.mjs lock <repo> --name N --holder S [--base gate] [--remote origin] [--home H]
+        take the exclusive lease factory-config:<repo> for session S (default: FACTORY_SESSION) and bring
+        factory/N up to date with the gate's .factory (fast-forward, or rebase of unpushed commits). Needed before
+        any growth or adopt write and before commit. Busy, another factory branch not yet merged into the gate,
+        pushed commits to rewrite, or a rebase conflict (aborted: hold for Patrick) => refused, lease released
+  factory-commit.mjs unlock <repo> --name N --holder S [--home H]
+        release the lease (when nothing was written, or after holding for Patrick)
+  factory-commit.mjs commit <repo> --name N --holder S [-m "message"] [--push] [--base gate] [--remote origin] [--home H]
+        needs the lease (and, for an effort, factory_commit: ["orchestrator"] in its authority file);
         stage .factory only (git add -A -- .factory) in that worktree and commit it on factory/N;
-        --push pushes refs/heads/factory/N to the same name on the remote, never main
+        --push pushes refs/heads/factory/N to the same name on the remote, never main, then releases the lease
   The <repo> is the main checkout (only git's worktree list changes there). Names: an effort, or "adopt".`;
 
-function main(argv) {
+async function main(argv) {
   const [cmd, ...rest] = argv;
   const { pos, flags } = parseArgs(rest);
   const str = (k) => (typeof flags[k] === 'string' ? flags[k] : undefined);
-  if (!['path', 'ensure', 'commit'].includes(cmd) || !pos[0] || !str('name')) { console.error(USAGE); return cmd ? 2 : 0; }
+  if (!['path', 'ensure', 'lock', 'unlock', 'commit'].includes(cmd) || !pos[0] || !str('name')) { console.error(USAGE); return cmd ? 2 : 0; }
   const opts = { name: str('name'), base: str('base') || 'gate', remote: str('remote') || 'origin', home: str('home') };
+  const holder = str('holder');
   if (cmd === 'path') { console.log(factoryWorktreePath(pos[0], opts.name, opts)); return 0; }
+  if (cmd === 'unlock') {
+    console.log(JSON.stringify(await releaseConfigLease(pos[0], { holder, home: opts.home }), null, 2));
+    return 0;
+  }
   const e = ensureWorktree(pos[0], opts);
   if (cmd === 'ensure') {
     console.log(JSON.stringify(e, null, 2));
     return 0;
   }
-  const r = commitFactory(e.worktree, { message: str('message'), push: flags.push === true, remote: opts.remote });
+  if (cmd === 'lock') {
+    const l = await acquireConfigLease(e.worktree, { holder, home: opts.home, base: opts.base, remote: opts.remote });
+    console.log(JSON.stringify({ ...l, worktree: e.worktree }, null, 2));
+    return 0;
+  }
+  const r = await commitFactory(e.worktree, {
+    message: str('message'), push: flags.push === true, remote: opts.remote, base: opts.base, holder, home: opts.home,
+  });
   console.log(JSON.stringify(r, null, 2));
   return 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  try {
-    process.exitCode = main(process.argv.slice(2));
-  } catch (err) {
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => {
     console.error(`factory-commit: ${err.code ? `${err.code}: ` : ''}${err.message}`);
     process.exitCode = 1;
-  }
+  });
 }
