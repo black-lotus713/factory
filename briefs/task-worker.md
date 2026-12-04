@@ -13,17 +13,18 @@ Follow {{factory_dir}}\skills\worker-session\SKILL.md. If the task has no commit
    your status file and log and carry on from `next_step`.
 2. Set `launching`, then `planning` or `building`.
 3. If your checks need private resources (a test database, a port), ask {{parent}} for the lease
-   (`waiting_resource <lease>`) and create them only after `GRANT`, within category E. Record them in `leases`
-   and `live_target`.
+   (`S need resource --question "<lease> for <why>" --state waiting_resource`; its doorbell asks) and create them
+   only after the `GRANT` entry reaches your inbox, within category E. Record them in `leases` and `live_target`.
 
 ## Building
 
 - Decisions the plan doesn't settle: a need of kind `decision` to {{parent}}, batched; `waiting_decision`; end the
   turn. A decision that would change the spec is not yours: escalate it.
-- Heavy checks (the profile marks them) need a `heavy` lease; ask, run in the background with a watcher, release
-  when done (tell {{parent}}).
+- Heavy checks (the profile marks them) need a `heavy` lease; ask (a `resource` need, as above), run in the
+  background with a watcher, release when done (a `resource` need saying you released it, so {{parent}} frees the
+  slot).
 - Commit as you go; push your own branch only (no force; force-with-lease only if you hold F and the branch is
   unshared). Record each push in `gh_writes`.
-- When green and pushed: state `ready_for_integration`, event `ready_for_integration`, stay idle.
+- When green and pushed: state `ready_for_integration`, send the doorbell it prints, stay idle.
 
 {{role_section}}

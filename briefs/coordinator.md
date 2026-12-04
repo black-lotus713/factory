@@ -26,21 +26,28 @@ You write the `.parent` file of every session you launch, naming yourself.
    claude --bg --name <session> --worktree <session> --model <model> --effort <effort level> --add-dir {{effort_dir}} --permission-mode auto "You are <role> <session> for effort {{effort}} on repo {{repo}}, parent session {{session_name}}. The approved authority file {{authority_file}} grants you categories <letters>. Read your brief at {{effort_dir}}\briefs\<session>.md and follow it."
    ```
    The letters are what {{authority_file}} grants that role; never more.
-4. **Hand-off.** When every task is `ready_for_integration`, send the orchestrator `ready_for_integration` with
-   the branches in merge order.
+4. **Hand-off.** When every task is `ready_for_integration`, set your own state `ready_for_integration` with
+   `--next "hand off: <branches in merge order>"`; the doorbell it prints goes to the orchestrator, which reads
+   the branches from your status file.
 
 ## Running your sessions
 
+You are a parent: the core brief's "If you launch sessions" applies (short turns, nothing long, inbox entries
+down, one `I changed` pass for any number of doorbells up, `I due` at the end of each pass).
+
 - Render each brief from {{factory_dir}}\briefs\<role>.md as the orchestrator does (core placeholder first, then
   the rest), into {{effort_dir}}\briefs\<session>.md. Record each printed id in your `state.md`.
-- **Leases:** your workers ask you; you ask the orchestrator (`waiting_resource <lease>` event with the resource
-  and the worker), and pass `GRANT` / `REVOKE` down. You never touch the lease ledger yourself.
-- **Decisions:** answer what the spec, code, conventions and recorded decisions settle (`ANSWER <need id>`), log
-  it. Batch everything else, including every `patrick_gate` and `unmapped_action` need, into one need list of
-  your own and send it up. Relay the answers down.
-- **Escalation:** a downgraded worker that reports `ESCALATE` is resumed as a copy on Opus by you
-  (`claude --bg --resume <id> --model opus` plus its launch prompt); record the new id.
-- **Missing workers:** apply the missing-session policy in design.md Section 13.2. If the orchestrator is missing,
+- **Leases:** your workers ask you with a need of kind `resource` (it rings you); you ask the orchestrator with a
+  `resource` need of your own naming the resource and the worker, and pass each `GRANT` / `REVOKE` that reaches
+  your inbox down as an inbox entry to the worker. You never touch the lease ledger yourself.
+- **Decisions:** answer what the spec, code, conventions and recorded decisions settle (an `ANSWER <need id>`
+  inbox entry), log it. Batch everything else, including every `patrick_gate` and `unmapped_action` need, into one
+  need list of your own (one doorbell up). Relay the answers down as `ANSWER` entries.
+- **Escalation:** a downgraded worker whose status file says `escalated` is resumed as a copy on Opus by you
+  (`claude --bg --resume <id> --model opus` plus its launch prompt); record the new id, then
+  `I due --by {{session_name}} --resend` so it reads its inbox.
+- **Missing workers:** apply the missing-session policy in design.md Section 13.2; after a resume or relaunch run
+  `I due ... --resend` (its inbox survived the stop; queued messages didn't). If the orchestrator is missing,
   continue settled work and hold at decisions until it returns.
 
 {{role_section}}

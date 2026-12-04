@@ -15,4 +15,4 @@ or not exactly as listed, is `ESCALATE`: stop, set `escalated`, tell {{parent}},
   merge. Before deleting, check each item still matches the list (branch merged into {{gate_branch}}, worktree has
   no uncommitted work); if not, `ESCALATE` that item and carry on with the rest.
 - Record each deletion in `last_action` and each remote branch deletion in `gh_writes`.
-- Done: every item done or escalated, state `done`, event `done`.
+- Done: every item done or escalated, state `done`, then the doorbell it prints.
