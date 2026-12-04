@@ -5,8 +5,10 @@
 // Patrick runs it, nobody else. The automated self-test is `npm test`.
 //
 //   start    (default) set up <FACTORY_HOME>\dryrun\sample-repo (git repo + local bare remote, main and gate),
-//            adopt it with tests/fixtures/sample-answers.json, create the effort, render authority-v1 and the
-//            orchestrator brief, check the folder is trusted, and launch the orchestrator.
+//            adopt it with tests/fixtures/sample-answers.json on branch factory/adopt (its own worktree, committed
+//            by tools/factory-commit.mjs; main never gets .factory), create the effort and its factory worktree
+//            (factory/dryrun, from factory/adopt), render authority-v1 and the orchestrator brief, check the
+//            folder is trusted, and launch the orchestrator.
 //   check    read the files and git and print each pass criterion as PASS / NOT YET / FAIL.
 //   restart  stop the current orchestrator mid-run and launch a replacement from the same files.
 //   reset    remove the dry-run repo, remote and effort folder (refuses while a dry-run session is live).
@@ -24,6 +26,9 @@ const REPO = path.join(DRY, REPO_NAME);
 const REMOTE = path.join(DRY, `${REPO_NAME}-remote.git`);
 const EFFORT = 'dryrun';
 const EFFORT_DIR = path.join(HOME, 'efforts', REPO_NAME, EFFORT);
+const ADOPT_DIR = path.join(HOME, 'efforts', REPO_NAME, 'adopt');
+// The effort's factory worktree (branch factory/dryrun): the .factory the sessions read during the effort.
+const FACTORY_WT = path.join(EFFORT_DIR, 'factory-wt');
 const RUN_FILE = path.join(EFFORT_DIR, 'dryrun.json');
 const FIXTURE = path.join(FACTORY_DIR, 'tests', 'fixtures', 'sample-repo');
 const ANSWERS = path.join(FACTORY_DIR, 'tests', 'fixtures', 'sample-answers.json');
@@ -149,20 +154,38 @@ async function setupRepo() {
     git(['config', 'user.name', 'factory dry-run']);
     git(['config', 'user.email', 'dry-run@factory.invalid']);
   }
-  const { adopt } = await tool('adopt.mjs');
-  const res = await adopt(REPO, { answersFile: ANSWERS, effort: EFFORT });
-  if (res.status !== 'complete') {
-    die(`adopt did not complete (${res.status}); unanswered: ${JSON.stringify(res.unanswered)}; followups: ${JSON.stringify(res.followups)}`);
-  }
-  log(`adopted: profile v${res.version} at ${res.path}`);
+  // The sample product's first commit (no .factory: factory files never go to main).
   git(['add', '-A']);
-  git(['commit', '-q', '-m', 'Sample repo with factory profile']);
+  git(['commit', '-q', '-m', 'Sample repo']);
   git(['init', '-q', '--bare', REMOTE], DRY);
   git(['remote', 'add', 'origin', REMOTE]);
   git(['push', '-q', '-u', 'origin', 'main']);
   git(['branch', 'gate']);
   git(['push', '-q', 'origin', 'gate']);
   log(`remote ${REMOTE} with branches main and gate`);
+  await adoptRepo();
+}
+
+// Adoption lands on factory/adopt (from gate) in its own worktree, committed and pushed by factory-commit.
+async function adoptRepo() {
+  const { ensureWorktree, commitFactory } = await tool('factory-commit.mjs');
+  const wt = ensureWorktree(REPO, { name: 'adopt', base: 'gate', home: HOME });
+  const { adopt } = await tool('adopt.mjs');
+  const res = await adopt(wt.worktree, { answersFile: ANSWERS, effort: EFFORT, repoName: REPO_NAME });
+  if (res.status !== 'complete') {
+    die(`adopt did not complete (${res.status}); unanswered: ${JSON.stringify(res.unanswered)}; followups: ${JSON.stringify(res.followups)}`);
+  }
+  log(`adopted: profile v${res.version} at ${res.path}`);
+  const c = commitFactory(wt.worktree, { message: `factory: adopt: profile v${res.version}`, push: true });
+  log(`committed .factory on ${c.branch} (${c.files.join(', ')}); pushed ${c.pushed.refspec}`);
+}
+
+// The effort's factory worktree: branch factory/dryrun from factory/adopt (no gate merge needed for the dry run).
+async function factoryWorktree() {
+  const { ensureWorktree } = await tool('factory-commit.mjs');
+  const wt = ensureWorktree(REPO, { name: EFFORT, base: 'factory/adopt', home: HOME });
+  if (path.resolve(wt.worktree).toLowerCase() !== path.resolve(FACTORY_WT).toLowerCase()) die(`unexpected factory worktree ${wt.worktree}`);
+  return wt.worktree;
 }
 
 function checksText(profile) {
@@ -187,6 +210,9 @@ ready_for_integration, the integrator merges both into the gate, and the orchest
   It merges each ready worker branch from origin into gate, runs npm test, and pushes gate. There is no forge here:
   no PRs, no issues to close.
 - The remote is a local bare repo (${REMOTE}); main is Patrick's (K). Nothing leaves the machine.
+- The repo's .factory for this effort is in the factory worktree ${FACTORY_WT} (branch factory/dryrun, started
+  from factory/adopt). No growth is expected in this run; if it happens, commit and push with factory-commit and
+  hand factory/dryrun to the integrator as the brief says.
 - Concurrency: at most 3 working sessions (two workers and the integrator).
 - When both items are merged into gate, tell Patrick in one batch and stay idle.
 
@@ -235,7 +261,7 @@ function renderBrief(role, vars) {
 
 async function orchestratorBrief(orchName, replaces) {
   const { loadProfile, loadAuthority } = await tool('profile.mjs');
-  const cur = loadProfile(REPO);
+  const cur = loadProfile(FACTORY_WT);
   const auth = loadAuthority(EFFORT_DIR);
   const roleSection = [
     '## This effort (dry run)',
@@ -272,7 +298,8 @@ async function orchestratorBrief(orchName, replaces) {
     categories: 'none',
     authority_quote: `You hold no category. The file's grants (json block): ${JSON.stringify(auth.data.grants)}`,
     profile_file: cur.path,
-    decisions_file: path.join(REPO, '.factory', 'decisions.jsonl'),
+    decisions_file: path.join(FACTORY_WT, '.factory', 'decisions.jsonl'),
+    factory_wt: FACTORY_WT,
     checks: checksText(cur.profile),
     max_parallel: 3,
     role_section: roleSection,
@@ -289,9 +316,10 @@ async function setupEffort(orchName) {
   writeIfAbsent(path.join(EFFORT_DIR, 'README.md'), effortReadme(orchName));
   writeIfAbsent(path.join(EFFORT_DIR, 'decisions.jsonl'), '');
 
+  await factoryWorktree();
   const { loadProfile, renderAuthority, writeAuthorityVersion, loadAuthority } = await tool('profile.mjs');
   if (!loadAuthority(EFFORT_DIR)) {
-    const cur = loadProfile(REPO);
+    const cur = loadProfile(FACTORY_WT);
     const text = renderAuthority(cur.profile, { effort: EFFORT, version: 1, grants: GRANTS, profile_version: cur.version });
     const w = writeAuthorityVersion(EFFORT_DIR, text);
     log(`authority: ${w.path}`);
@@ -494,7 +522,7 @@ function reset() {
   } else {
     die('Could not list sessions (claude agents --json --all); not removing anything.');
   }
-  for (const p of [EFFORT_DIR, DRY]) {
+  for (const p of [EFFORT_DIR, ADOPT_DIR, DRY]) {
     if (existsSync(p)) { rmSync(p, { recursive: true, force: true, maxRetries: 5 }); log(`removed ${p}`); }
   }
   log('Lease ledger entries of dry-run sessions are revoked by the next reconcile. Trust stays with the path.');
@@ -503,7 +531,7 @@ function reset() {
 // ---------- main ----------
 
 // Setup pieces are exported so they can be exercised without launching anything; main runs only as a script.
-export { setupRepo, setupEffort, orchestratorBrief, renderBrief, isTrusted, launchPrompt, PASS_CRITERIA };
+export { setupRepo, adoptRepo, factoryWorktree, setupEffort, orchestratorBrief, renderBrief, isTrusted, launchPrompt, PASS_CRITERIA };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const cmd = process.argv[2] || 'start';

@@ -24,6 +24,20 @@ For each branch {{parent}} hands you, in the order given:
 6. Send {{parent}} the event with what merged, and a cleanup list (merged worktrees and branches) for a utility
    session. Report how long each heavy or e2e request waited.
 
+## Factory branches (`factory/*`)
+
+{{parent}} may also hand you a factory branch (`factory/{{effort}}`, or `factory/adopt`): the repo's `.factory\`
+changes, committed by the factory's own tool. Merge it into {{gate_branch}} like any green branch (category D,
+steps 1-4), with two extra rules:
+
+- It must change only `.factory/` paths: check `git diff --name-only {{gate_branch}}...origin/<factory branch>`
+  first. Anything else: don't merge; report it to {{parent}} as a need.
+- Never resolve a conflict inside `.factory/` (that is editing the rules, category M): abort the merge and report
+  it to {{parent}} as a need for Patrick.
+
+You never merge anything into {{main_branch}} and never push it, factory branches included: a factory branch
+reaches {{main_branch}} only through Patrick's own main merge.
+
 Before repeating a merge or push after an interruption, check the remote against `gh_writes`. You never end:
 after each merge, go idle and wait for the next hand-off.
 
