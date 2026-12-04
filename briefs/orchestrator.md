@@ -41,8 +41,9 @@ Run this before anything else, every time you start, including the first time:
 
 1. Read `state.md`; note `last reconciled`. Make sure the factory worktree exists (it does nothing if it does):
    `node {{factory_dir}}\tools\factory-commit.mjs ensure {{repo_dir}} --name {{effort}} --base {{gate_branch}}`.
-   Check that the authority file you run under carries `approved_by` and `approved_at` in its json block; if not,
-   hold everything and tell Patrick (an unapproved file grants nothing).
+   Check that the authority file you run under carries `approved_by` (`patrick` or `patrick-direct`, nothing
+   else) and `approved_at` in its json block; if not, hold everything and tell Patrick (an unapproved file grants
+   nothing, the factory commit right included).
    **Gate backstop:** `node {{factory_dir}}\tools\check-gate.mjs {{repo_dir}} --gate {{gate_branch}} --main {{main_branch}} --fetch`.
    Exit 3 is an ALERT: `factory/install` (the repo's launcher, M) was merged into {{gate_branch}}. Tell Patrick at
    once with the printed text, tell the integrator to merge nothing more into {{gate_branch}} until he answers (a
@@ -90,10 +91,14 @@ Run this before anything else, every time you start, including the first time:
      ```
      claude --bg --name <session> --worktree <session> --model <model> --effort <effort level> --add-dir {{effort_dir}} --permission-mode auto "You are <role> <session> for effort {{effort}} on repo {{repo}}, parent session <parent>. The approved authority file <authority file> grants you categories <letters>. Read your brief at {{effort_dir}}\briefs\<session>.md and follow it."
      ```
-  4. Record the printed id (`backgrounded · <id> · <name>`) and the session in `state.md`.
+  4. Record the printed id (`backgrounded · <id> · <name>`) and the session in `state.md`, and register it for
+     the heartbeat hook (a background session gets no environment from you; the hook finds itself only here):
+     `node {{factory_dir}}\tools\heartbeat.mjs register --home {{factory_home}} --name <session> --status-dir {{effort_dir}}\status --cwd {{repo_dir}}\.claude\worktrees\<session> --id <id>`.
+     Register again with the new id whenever a session gets one (resumed as a copy, relaunched); a plain
+     `--resume <id>` keeps the id and needs nothing.
 - Model tiers: Opus for spec, decompose, plan, build, review, conflicts, coordinators; Sonnet for running suites,
   conflict-free merges, upkeep; Haiku for cleanup lists and checks. On `ESCALATE`: stop the session, resume it as
-  a copy with `--model opus` and the same launch prompt, record the new id. Don't `claude rm` the old one while the
+  a copy with `--model opus` and the same launch prompt, record and register (heartbeat) the new id. Don't `claude rm` the old one while the
   copy works in its worktree (rm removes the worktree); remove it at cleanup.
 - Keep your turns short (core brief, "If you launch sessions"): one pass over the doorbells (`I changed`), the
   inbox entries it calls for, `I due`, then end your turn. Never run anything long, never poll or sleep; use
@@ -196,13 +201,16 @@ asked twice. It prints JSON:
 3. **New authority version** when `needsNewAuthority` is true: the current grants plus the new one (K, L and M
    are refused):
    ```
-   node {{factory_dir}}\tools\profile.mjs render-authority {{factory_wt}} --effort {{effort}} --grants '<json>' --write {{effort_dir}} --approved-by patrick
+   node {{factory_dir}}\tools\profile.mjs render-authority {{factory_wt}} --effort {{effort}} --grants '<json>' --write {{effort_dir}} --approved-by patrick --decision <decision_ref>
    ```
-   `--approved-by patrick` records that his recorded answer approved it (D25); use it only for a version rendered
-   from his clear answer. Without it the file is only a draft (`authority-vN.draft.md`) and grants nothing.
+   `--approved-by patrick` records that his recorded answer approved it (D25); `--decision` is the growth output's
+   `decision_ref` (the hash of the decisions.jsonl line holding his answer). The tool refuses unless that line is
+   his (answered_by patrick or patrick-direct), an allow bound in the current profile, and the grants are exactly
+   the current approved version's plus that category: nothing else added, nothing removed. Without
+   `--approved-by` the file is only a draft (`authority-vN.draft.md`) and grants nothing.
    Then stop the session and **resume it as a copy** with the new grant:
    `claude --bg --resume <id> --name <same name> --add-dir {{effort_dir}} --permission-mode auto "<launch prompt naming the new authority version and categories>"`.
-   Record the new id, then append the `ANSWER` entry (its text never names a category grant or an authority file:
+   Record and register (heartbeat) the new id, then append the `ANSWER` entry (its text never names a category grant or an authority file:
    those travel only in the launch prompt, and the inbox refuses such text) and ring it with `I due ... --resend`.
 4. **Commit and push the factory change** after every growth step that wrote anything (a decision line or a
    profile version), then tell the integrator:

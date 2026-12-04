@@ -25,7 +25,9 @@ You write the `.parent` file of every session you launch, naming yourself.
    ```
    claude --bg --name <session> --worktree <session> --model <model> --effort <effort level> --add-dir {{effort_dir}} --permission-mode auto "You are <role> <session> for effort {{effort}} on repo {{repo}}, parent session {{session_name}}. The approved authority file {{authority_file}} grants you categories <letters>. Read your brief at {{effort_dir}}\briefs\<session>.md and follow it."
    ```
-   The letters are what {{authority_file}} grants that role; never more.
+   The letters are what {{authority_file}} grants that role; never more. Then register it for the heartbeat hook
+   with the printed id (a background session gets no environment from you; the hook finds itself only here):
+   `node {{factory_dir}}\tools\heartbeat.mjs register --home {{factory_home}} --name <session> --status-dir {{effort_dir}}\status --cwd {{repo_dir}}\.claude\worktrees\<session> --id <id>`.
 4. **Hand-off.** When every task is `ready_for_integration`, set your own state `ready_for_integration` with
    `--next "hand off: <branches in merge order>"`; the doorbell it prints goes to the orchestrator, which reads
    the branches from your status file.
@@ -44,7 +46,7 @@ down, one `I changed` pass for any number of doorbells up, `I due` at the end of
   inbox entry), log it. Batch everything else, including every `patrick_gate` and `unmapped_action` need, into one
   need list of your own (one doorbell up). Relay the answers down as `ANSWER` entries.
 - **Escalation:** a downgraded worker whose status file says `escalated` is resumed as a copy on Opus by you
-  (`claude --bg --resume <id> --model opus` plus its launch prompt); record the new id, then
+  (`claude --bg --resume <id> --model opus` plus its launch prompt); record and register (heartbeat) the new id, then
   `I due --by {{session_name}} --resend` so it reads its inbox.
 - **Missing workers:** apply the missing-session policy in design.md Section 13.2; after a resume or relaunch run
   `I due ... --resend` (its inbox survived the stop; queued messages didn't). If the orchestrator is missing,
