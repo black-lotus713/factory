@@ -32,3 +32,15 @@ Schemas in `schemas/` drive validation, but status, profile and authority valida
 
 ## D11: Heartbeat hook never fails and is silent outside the factory
 `tools/heartbeat.mjs` writes nothing unless FACTORY_SESSION and FACTORY_STATUS_DIR are set, swallows every error and exits 0. `turn_started` is reset on UserPromptSubmit/SessionStart events (or `--turn-start`) and kept across PostToolUse calls; `last_tool` is the tool name only (never its input, which may hold secrets).
+
+## D12: Scanner signatures and what is settled vs asked
+Signatures: `run npm script <name>`, `use compose service <name>` (resource `compose-<name>`), `call <host>`, `deploy via <config file>`. Settled (never asked): other scripts -> A bindings; env var names -> patrick_only K `change env var <NAME>` (+ `env var *`); `merge into main`/`push <remote> main` -> K when a .git exists; CLAUDE.md, .claude/*, .factory/* -> M. CI files, Dockerfiles, test setup are recorded as info only.
+
+## D13: Env values are read only to redact them
+The scanner reads .env* names; values stay in memory solely to scrub them (and secret-looking KEY=value pairs and URL credentials) from question text, so nothing under .factory can hold them. Hosts are scanned in code files only (not .env, docs or package.json); local/private IPs, reserved example domains and doc/schema hosts (w3.org, json-schema.org, github.com, ...) are ignored.
+
+## D14: adopt merges into the current profile and writes only on change
+The next profile = current profile + settled K/M entries (always win) + local A scripts (only where nothing exists) + one entry per decision, replaced in place by signature, so a re-run is byte-identical and growth entries survive. Partial answers are still recorded, but any unanswered question => `incomplete`, no profile. A check answered E is heavy and leases the counted `heavy` resource (2 slots).
+
+## D15: Growth only adds entries; effort-scoped bindings carry `effort`
+handleUnmapped never edits role_grants, authority files or existing entries. An allow writes a binding and returns needsNewAuthority: true (the profile version changed; `grantMissing` says whether the session also lacks the category). An effort-scoped allow adds `effort: <name>` to the binding; `growth.classifyFor` ignores bindings of other efforts (plain `profile.classify` does not). No clear answer => `resolution: 'hold', pending: true`, nothing written.
