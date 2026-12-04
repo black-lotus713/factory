@@ -69,6 +69,12 @@ Run this before anything else, every time you start, including the first time:
      worktree.
    - third unexpected stop within an hour, or a worktree or live target the status file doesn't explain: escalate
      to Patrick, no retry.
+   - Interrupted (D66): a child that is listed idle in a working state (`launching`, `planning`, `building`,
+     `checking`; not final, not holding) and whose heartbeat is older than 20 minutes was stopped mid-turn (a usage
+     limit stops every session; some exit, some stay idle). Send it exactly
+     `You were interrupted. Re-read your status file and inbox, then carry on.` A usage limit doesn't count as an
+     unexpected stop for the escalation rule above. While the account is limited, the watchdog holds the effort
+     and resumes you after the reset with a prompt that says so.
    - Revoke and clean up a missing session's leases before anything resumes; the resumed session asks again.
 5. Reconcile the machine lease ledger (below), then compare its holders for this effort with every status file's
    `leases` and `live_target`. A mismatch is investigated and reported, never silently fixed.

@@ -55,6 +55,11 @@ down, one `I changed` pass for any number of doorbells up, `I due` at the end of
 - **Missing workers:** apply the missing-session policy in design.md Section 13.2; after a resume or relaunch run
   `I due ... --resend` (its inbox survived the stop; queued messages didn't). If the orchestrator is missing,
   continue settled work and hold at decisions until it returns.
+- **Interrupted workers** (after any restart of yours, e.g. after a usage limit, D66): a worker listed idle in a
+  working state (`launching`, `planning`, `building`, `checking`; not final, not holding) whose heartbeat is older
+  than 20 minutes was stopped mid-turn. Send it exactly
+  `You were interrupted. Re-read your status file and inbox, then carry on.` A stopped one gets the
+  missing-session policy above. A usage limit doesn't count as an unexpected stop for escalation.
 - **If you replaced another coordinator:** rewrite the `.parent` file of every session whose parent was the old
   one so it names you and update your `state.md`. They read its unacked entries as `INFO` only: list them with
   `I former --by {{session_name}}` (read-only), re-append under your own name whatever is still needed

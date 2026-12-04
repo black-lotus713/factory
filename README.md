@@ -33,7 +33,7 @@ repo; it is not part of any product. Windows 10 first, Node 24, no dependencies,
 | `briefs/` | launch-brief templates: `core.md` plus one per role |
 | `skills/` | `tune-categories`, and orchestrated-mode `write-spec`, `decompose`, `write-plan`, `worker-session` |
 | `templates/orchestrate/SKILL.md` | the launcher skill `install.mjs` renders into a repo's `.claude/skills/orchestrate/` |
-| `tools/` | `status`, `heartbeat`, `inbox`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install`, `check-gate` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
+| `tools/` | `status`, `heartbeat`, `inbox`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install`, `check-gate`, `usage-limit` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
 | `schemas/` | JSON Schemas for status, profile, authority, decision, lease |
 
 Run-time state lives outside git under `FACTORY_HOME` (env var, default `C:\factory-home`): the machine-wide lease
@@ -106,6 +106,11 @@ orchestrator on his go. Without it, the same steps by hand:
    heartbeat registry (`%FACTORY_HOME%\machine\heartbeat-sessions.json`, below).
 4. Optional: register the watchdog (`tools\watchdog.ps1`; a commented `Register-ScheduledTask` example is at its
    top). Watch with `claude attach <name>` (left arrow: agent view, Ctrl+Z: shell).
+   The watchdog is also the usage-limit alarm clock (D65-D67): when the account hits a usage limit it holds the
+   effort (`%FACTORY_HOME%\machine\usage-hold.json`, one notification) and, 2 minutes after the reset, resumes the
+   orchestrator with a prompt to run its restart protocol. While a hold is active `start-effort` refuses
+   (`USAGE_HOLD`; `--print` still works). Show or drop the hold: `node tools\usage-limit.mjs hold` / `hold clear`.
+   It works for efforts started before this change (it reads only `state.md`'s first two lines).
 
 `tools/dry-run.mjs` does the same for the sample repo (reusing `start-effort.mjs`) and is a working example.
 

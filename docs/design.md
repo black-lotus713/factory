@@ -691,7 +691,8 @@ Typical resources (the profile declares the real ones):
    rings them. Then read every child's current file in one pass
    (`inbox.mjs changed`; the last-read stamps survive in `inbox\<orchestrator>.seen.json`). No "report your
    state" message: the files are the report. A replacement coordinator does the same for its own children.
-4. Apply the missing-session policy (13.2) to anything missing.
+4. Apply the missing-session policy (13.2) to anything missing, and to any child it shows as interrupted (listed
+   idle in a working state with a heartbeat older than 20 minutes, as after a usage limit; D66).
 5. Reconcile the machine lease ledger: `node C:\factory\tools\leases.mjs reconcile` with the agents listing, then
    compare the ledger's holders for this effort with the status files.
 6. Outstanding answers and grants are already in the children's inboxes, which survive a stop. Ring every child
@@ -708,7 +709,8 @@ picture from files in under a minute and caught the missing worker (T10).
 | Stopped, last state `done` or `ready_for_integration` | Mark finished; cleanup handles the rest |
 | Stopped mid-work, worktree intact | **Resume the same session** (`claude --bg --resume <id>`, no flags, keeps the id) with: "You were interrupted. Re-read your status file and log, check your worktree and the remote against `gh_writes`, then carry on." |
 | Resume fails | **Relaunch** with the same name and role brief plus a handoff from its status file, log and worktree |
-| Third unexpected stop within an hour, or a worktree or live target in a state the status file doesn't explain | **Escalate to Patrick**; no retry |
+| Listed idle in a working state (`launching`, `planning`, `building`, `checking`), heartbeat older than 20 minutes | Interrupted (e.g. by a usage limit; D66): send "You were interrupted. Re-read your status file and inbox, then carry on." |
+| Third unexpected stop within an hour (a usage limit doesn't count), or a worktree or live target in a state the status file doesn't explain | **Escalate to Patrick**; no retry |
 
 Applies to all of them:
 
@@ -726,6 +728,38 @@ A Windows scheduled task (`tools/watchdog.ps1`) checks every 10 minutes that the
 `state.md` is alive (`claude agents --json --all`). If not, it restarts it **once** (`claude --bg --resume
 <orchestrator id>`); if that fails, or the orchestrator dies again, it notifies Patrick with a Windows
 notification. The script never registers itself; it carries a commented `Register-ScheduledTask` example.
+It needs only the two first lines of `state.md`, so efforts started before D65 are covered unchanged.
+
+**Usage limits: the alarm clock (D65-D67, Patrick 2026-12-04).** When the account hits a usage limit every session
+stops (Claude Code prints e.g. `You've hit your session limit · resets 6:30am (UTC)` and exits 1). The watchdog is
+the alarm clock; the wake-up is automatic.
+
+- *Detection, every tick* (`tools/usage-limit.mjs survey`): the tail of `claude logs <name>` of the orchestrator
+  and of every session in `status\` that is not busy is parsed (`parseLimit`: ANSI stripped; any kind, `·`/`-`/`|`
+  separator, 12- or 24-hour time, optional date, parenthesised UTC or IANA zone, else the machine's zone; the next
+  occurrence after the message was seen; an unreadable time gives `resets_at: null`). The output of the watchdog's
+  own restart attempt is parsed too: a restart that hits the limit holds and isn't counted as the one restart.
+- *Fallback with no message:* the orchestrator listed, nobody busy, at least one child in a working state, and
+  every working child and the orchestrator with no activity (heartbeat, status `updated`, `state.md`) for 20
+  minutes => a hold with `resets_at: null`.
+- *The hold* is machine-wide (limits are per account): `<FACTORY_HOME>\machine\usage-hold.json`
+  `{ since, resets_at, source, kind, raw, efforts, woken, tails }`, written atomically under a lock; several limits
+  keep the latest reset. A new hold shows one Windows notification. While it is active (reset unknown or ahead)
+  the watchdog restarts nothing, counts no restart and sends no "died again" alert; an effort whose orchestrator
+  is gone joins the hold.
+- *Wake:* the first tick at or after `resets_at` + 2 min resumes the orchestrator with `claude --bg --resume <id>`
+  (no flags, same id) and a self-contained wake prompt: run the restart protocol, resume missing children per
+  13.2, and send each interrupted child (13.2) its message. The prompt spells the step out because an orchestrator
+  launched earlier runs on a brief rendered without it. The resume prompt is the watchdog's only channel; it writes
+  no inbox entry (it is not the orchestrator's `.parent`). The effort is marked woken (the file goes when every
+  held effort woke) and Patrick is notified. A wake that fails with the limit again re-holds with the new reset
+  time; another failure notifies Patrick once and returns the effort to the normal path.
+- *Reset unknown:* each tick reads the logs again for a time; with the orchestrator gone, the wake resume is the
+  probe (it works => the hold is lifted for every effort); listed and no longer stalled => woken, nothing resumed.
+- A log tail that already woke its effort is consumed (its hash in `machine\usage-limit-consumed.json`), so the old
+  message in a log doesn't hold again; new output that hits the limit differs.
+- `start-effort` refuses with `USAGE_HOLD` (printing `resets_at`) while a hold is active; `--print` still works.
+  Patrick drops a hold by hand with `node C:\factory\tools\usage-limit.mjs hold clear`.
 
 ## 14. File layout
 
@@ -864,6 +898,12 @@ When an effort closes, its folder is archived outside git and only a summary is 
 
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.
+- **Usage-limit stall with a listed orchestrator (D66):** a no-message hold whose orchestrator stays listed idle is
+  never probed (resuming a live session is untested); the effort waits until activity returns or Patrick attaches
+  or clears the hold, and `start-effort` is refused machine-wide meanwhile.
+- **Usage-limit message seen late:** a time without a date is read as its next occurrence after the watchdog saw
+  it; a message first seen after its reset (machine asleep through it) holds until that time the next day.
+  Patrick clears it by hand (`usage-limit.mjs hold clear`).
 - **Watchdog notifications:** the watchdog shows a Windows notification on the desktop; a phone channel needs
   Remote Control.
 - **Not yet tested:** cost and machine load with many sessions at once. Measure on a first small real effort (two
