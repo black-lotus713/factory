@@ -6,11 +6,16 @@
 //    profile version only if it changed, and return a readable diff.
 // K, L and M answers always go to patrick_only, never to bindings; deny answers go to `denied`.
 // Env values are never written anywhere (the scanner reads env NAMES only).
+// Repo categories: an answer may define one (`new_category`, Patrick only); it is added to the profile's
+// `categories`. adopt never invents one; an answer naming an undeclared, undefined category is unclear.
+// Where (CLI): `apply` works in the factory worktree of branch factory/adopt (factory/<effort> with --effort),
+// created from the gate by tools/factory-commit.mjs, and commits .factory there; the main checkout is untouched.
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolve as resolveDecision, lookup, signature } from './decisions.mjs';
-import { loadProfile, writeProfileVersion, PATRICK_ONLY } from './profile.mjs';
+import { loadProfile, writeProfileVersion, PATRICK_ONLY, ALL_CATEGORIES, repoCategoryIds } from './profile.mjs';
+import { ensureWorktree, commitFactory, factoryWorktreePath } from './factory-commit.mjs';
 import { scanRepo } from './scan.mjs';
 
 export { scanRepo };
@@ -100,6 +105,12 @@ export function buildProfile(current, scan, decided) {
   p.schema = 1;
   p.repo = p.repo || scan.repo;
   for (const k of ['bindings', 'resources', 'patrick_only', 'checks']) p[k] = Array.isArray(p[k]) ? p[k] : [];
+  // Repo categories Patrick defined in these answers (never invented here).
+  for (const { d } of decided) {
+    const nc = d.new_category;
+    if (!nc || nc.id !== d.category || repoCategoryIds(p).includes(nc.id)) continue;
+    p.categories = [...(p.categories || []), { id: nc.id, name: nc.name, description: nc.description, decision: d.signature, created_at: d.answered_at }];
+  }
 
   // Settled by base text: K/M always win; local A scripts only fill gaps (never override a decision).
   for (const e of scan.settled.patrick_only) place(p, 'patrick_only', { ...e });
@@ -118,7 +129,7 @@ export function buildProfile(current, scan, decided) {
   if (Array.isArray(p.denied) && !p.denied.length) delete p.denied;
   // Key order as the contract lists it, so files read the same way every time.
   const ordered = {};
-  for (const k of ['schema', 'repo', 'bindings', 'resources', 'patrick_only', 'checks', 'role_grants', 'denied']) {
+  for (const k of ['schema', 'repo', 'categories', 'bindings', 'resources', 'patrick_only', 'checks', 'role_grants', 'denied']) {
     if (p[k] !== undefined) ordered[k] = p[k];
   }
   return ordered;
@@ -138,6 +149,7 @@ function describe(section, e) {
     case 'denied': return `${e.category} ${e.verb} ${e.target} (scope: ${scope(e.scope)})`;
     case 'resources': return `${e.id}: ${e.kind}${e.slots ? ` x${e.slots}` : ''}${e.description ? ` (${e.description})` : ''}`;
     case 'checks': return `${e.name}: ${e.command}${e.heavy ? ' [heavy]' : ''}`;
+    case 'categories': return `${e.id}: ${e.name} (${e.description})`;
     default: return JSON.stringify(e);
   }
 }
@@ -146,7 +158,7 @@ function describe(section, e) {
 export function diffProfiles(before, after, { from = null, to = null } = {}) {
   const out = [`profile ${from ? `v${from}` : '(none)'} -> ${to ? `v${to}` : '(unchanged)'} for ${after?.repo ?? before?.repo ?? '?'}`];
   let changes = 0;
-  for (const sec of ['bindings', 'resources', 'patrick_only', 'checks', 'denied']) {
+  for (const sec of ['categories', 'bindings', 'resources', 'patrick_only', 'checks', 'denied']) {
     const a = (before?.[sec] || []).map((e) => describe(sec, e));
     const b = (after?.[sec] || []).map((e) => describe(sec, e));
     const removed = a.filter((x) => !b.includes(x));
@@ -184,6 +196,7 @@ export async function adopt(repoDir, opts = {}) {
   const { effort = null } = opts;
   const cur = loadProfile(repoDir); // throws VERSION_EDITED if a version was edited
   const scan = scanRepo(repoDir);
+  if (opts.repoName) { scan.repo = opts.repoName; scan.settled.repo = opts.repoName; }
   const answers = loadAnswers(opts);
   const answered_by = opts.answered_by || answers?.answered_by;
   const baseAsk = typeof opts.ask === 'function' ? opts.ask : askFromAnswers(answers || { replies: [] });
@@ -194,6 +207,7 @@ export async function adopt(repoDir, opts = {}) {
   const unanswered = [];
   const problems = [];
   const decided = [];
+  const known = repoCategoryIds(cur?.profile); // repo categories declared so far (grows as Patrick defines new ones)
 
   for (const q of scan.questions) {
     let first = true;
@@ -204,11 +218,16 @@ export async function adopt(repoDir, opts = {}) {
     };
     try {
       const r = await resolveDecision(repoDir, { signature: q.signature, question: q.text, proposed: q.proposed }, {
-        ask, effort, answered_by, profile_version: nextVersion,
+        ask, effort, answered_by, profile_version: nextVersion, categories: [...known],
       });
-      decided.push({ q, d: r.entry });
+      const d = r.entry;
+      if (d.new_category && d.new_category.id === d.category && !known.includes(d.category)) known.push(d.category);
+      if (!ALL_CATEGORIES.includes(d.category) && !known.includes(d.category)) {
+        throw Object.assign(new Error(`recorded answer names category ${d.category}, which the profile does not declare`), { code: 'UNKNOWN_CATEGORY', missing: ['category'] });
+      }
+      decided.push({ q, d });
     } catch (err) {
-      if (!['NO_ANSWER', 'UNCLEAR_ANSWER', 'MISSING_EFFORT', 'MISSING_ANSWERED_BY'].includes(err.code)) throw err;
+      if (!['NO_ANSWER', 'UNCLEAR_ANSWER', 'MISSING_EFFORT', 'MISSING_ANSWERED_BY', 'NOT_PATRICK', 'UNKNOWN_CATEGORY'].includes(err.code)) throw err;
       unanswered.push(q.signature);
       problems.push({ signature: q.signature, code: err.code, missing: err.missing || [], message: err.message });
     }
@@ -252,15 +271,26 @@ function parseArgs(argv) {
 const USAGE = `usage:
   adopt.mjs <repo>                                  scan and print the question batch (nothing written)
   adopt.mjs scan <repo>                             scan as JSON (questions carry "decided": true/false)
-  adopt.mjs apply <repo> [--answers <file>] [--answered-by WHO] [--effort E]
-                                                    resolve the batch from an answers file, record the answers,
-                                                    write the next profile version if it changed, print the diff
+  adopt.mjs apply <repo> [--answers <file>] [--answered-by WHO] [--effort E] [--base gate] [--push] [--remote origin]
+                                                    in the factory worktree of factory/adopt (factory/E with --effort;
+                                                    created from --base, default gate): resolve the batch from an
+                                                    answers file, record the answers, write the next profile version
+                                                    if it changed, print the diff, and commit .factory there with
+                                                    tools/factory-commit.mjs (--push: push that branch). Never main.
 
 answers file: { "answered_by": "patrick", "replies": [ { "match": "<substring of signature or question>",
-                "replies": [ {"answer":"allow|deny","category":"A".."N","scope":"...","duration":"permanent|effort"}, ...follow-ups ] } ] }`;
+                "replies": [ {"answer":"allow|deny","category":"A".."N","scope":"...","duration":"permanent|effort"}, ...follow-ups ] } ] }
+  A reply may define a repo category (Patrick only; id O-Z, then OO-ZZ, never K/L/M):
+  {"answer":"allow","category":"O","scope":"...","duration":"permanent","new_category":{"id":"O","name":"...","description":"..."}}`;
+
+/** Where adopt reads .factory for read-only commands: the factory worktree if it exists, else the repo. */
+function factoryRoot(repo, name) {
+  const wt = factoryWorktreePath(repo, name);
+  return existsSync(wt) ? wt : repo;
+}
 
 function printBatch(repo) {
-  const { scan, pending } = pendingQuestions(repo);
+  const { scan, pending } = pendingQuestions(factoryRoot(repo, 'adopt'));
   console.log(`Repo: ${path.resolve(repo)} (${scan.repo})`);
   console.log(`Settled by the base categories (not asked): ${scan.settled.patrick_only.length} Patrick-only entries`
     + ` (env var names: ${scan.settled.env_var_names.join(', ') || 'none'}), ${scan.settled.bindings.length} local A scripts`
@@ -286,20 +316,37 @@ async function main(argv) {
   if (first === 'scan') {
     const { pos } = parseArgs(rest);
     if (!pos[0]) { console.error(USAGE); return 2; }
-    const scan = scanRepo(pos[0]);
-    scan.questions = scan.questions.map((q) => ({ ...q, decided: !!lookup(pos[0], q.signature) }));
+    const root = factoryRoot(pos[0], 'adopt');
+    const scan = scanRepo(root);
+    scan.questions = scan.questions.map((q) => ({ ...q, decided: !!lookup(root, q.signature) }));
     console.log(JSON.stringify(scan, null, 2));
     return 0;
   }
   if (first === 'apply') {
     const { pos, flags } = parseArgs(rest);
     if (!pos[0]) { console.error(USAGE); return 2; }
-    const res = await adopt(pos[0], {
-      answersFile: typeof flags.answers === 'string' ? flags.answers : undefined,
-      answers: typeof flags.answers === 'string' ? undefined : { replies: [] },
-      answered_by: typeof flags['answered-by'] === 'string' ? flags['answered-by'] : undefined,
-      effort: typeof flags.effort === 'string' ? flags.effort : null,
+    const say = flags.json ? console.error : console.log;
+    const str = (k) => (typeof flags[k] === 'string' ? flags[k] : undefined);
+    const effort = str('effort') || null;
+    const name = effort || 'adopt';
+    const remote = str('remote') || 'origin';
+    const wt = ensureWorktree(pos[0], { name, base: str('base') || 'gate', remote });
+    say(`factory worktree: ${wt.worktree} (branch ${wt.branch}${wt.created ? ', created' : ''})`);
+    const res = await adopt(wt.worktree, {
+      answersFile: str('answers'),
+      answers: str('answers') ? undefined : { replies: [] },
+      answered_by: str('answered-by'),
+      effort,
+      repoName: path.basename(path.resolve(pos[0])),
     });
+    // Recorded answers are committed even when the batch is incomplete: they are Patrick's.
+    const c = commitFactory(wt.worktree, {
+      message: `factory: ${name}: ${res.changed ? `profile v${res.version}` : 'decisions'} (${res.status})`,
+      push: flags.push === true, remote,
+    });
+    say(c.committed ? `committed ${c.commit.slice(0, 7)} on ${c.branch}: ${c.files.join(', ')}` : `nothing to commit on ${c.branch}`);
+    if (c.pushed) say(`pushed ${c.pushed.refspec} to ${c.pushed.remote}`);
+    say(`The integrator may merge ${c.branch} into the gate; it reaches main only by Patrick's main merge.`);
     if (flags.json) {
       const { scan, ...rest2 } = res;
       console.log(JSON.stringify(rest2, null, 2));

@@ -10,11 +10,19 @@
 //    an existing entry. When a binding is added, the orchestrator must render a new authority
 //    version and resume the session as a copy (authority never arrives by message):
 //    `needsNewAuthority: true`.
+//    An answer may carry `new_category: { id, name, description }` (Patrick only): the repo category is added
+//    to the profile's `categories` with the entry. Growth never invents a category; a recorded answer naming a
+//    repo category the profile doesn't declare (and doesn't define) holds.
+// Where: <repo> is the directory whose .factory is read and written. During an effort that is the effort's
+// factory worktree (<FACTORY_HOME>/efforts/<repo>/<effort>/factory-wt, branch factory/<effort>); the CLI refuses
+// a git checkout on any other branch. Commit the result with tools/factory-commit.mjs.
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { resolve as resolveDecision, signature } from './decisions.mjs';
-import { loadProfile, writeProfileVersion, classify, loadAuthority, PATRICK_ONLY } from './profile.mjs';
+import { loadProfile, writeProfileVersion, classify, loadAuthority, PATRICK_ONLY, ALL_CATEGORIES, repoCategoryIds } from './profile.mjs';
+import { assertFactoryBranch } from './factory-commit.mjs';
 import { codedError } from './lib/fsutil.mjs';
 
 /** Split a need into { verb, target, signature }. A bare signature's first word is the verb. */
@@ -106,7 +114,7 @@ export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
       signature: act.signature,
       question: questionFor(need, act),
       proposed: { category: proposedCategory, ...(need.proposed?.scope ? { scope: need.proposed.scope } : {}) },
-    }, { ask, effort, answered_by, profile_version: cur.version + 1 });
+    }, { ask, effort, answered_by, profile_version: cur.version + 1, categories: repoCategoryIds(cur.profile) });
   } catch (err) {
     if (!['NO_ANSWER', 'UNCLEAR_ANSWER', 'NO_ASK'].includes(err.code)) throw err;
     return {
@@ -119,6 +127,20 @@ export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
   // 3. Apply: only adds entries. K/L/M never become bindings.
   const next = structuredClone(cur.profile);
   delete next.version;
+  const nc = d.new_category;
+  if (nc && typeof nc === 'object' && nc.id === d.category && !repoCategoryIds(next).includes(nc.id)) {
+    next.categories = [...(next.categories || []), {
+      id: nc.id, name: nc.name, description: nc.description, decision: d.signature, created_at: d.answered_at,
+    }];
+  }
+  if (!ALL_CATEGORIES.includes(d.category) && !repoCategoryIds(next).includes(d.category)) {
+    // A recorded answer naming a repo category this profile doesn't declare: never invent it; hold.
+    return {
+      ...base, resolution: 'hold', category: null, entry: null, source: r.source, decision: d, asked: r.asked,
+      needsNewAuthority: false, pending: true, missing: ['category'], reason: 'UNKNOWN_CATEGORY',
+      followup: `The recorded answer for "${act.signature}" names category ${d.category}, which this repo's profile does not declare. Please give a base category, a declared repo category, or a new_category definition.`,
+    };
+  }
   let section;
   let entry;
   if (PATRICK_ONLY.includes(d.category)) {
@@ -177,16 +199,21 @@ function parseArgs(argv) {
 }
 
 const USAGE = `usage:
-  growth.mjs handle <repo> (--need <need.json> | --signature "<verb target>" [--proposed X] [--trying-to "..."])
+  growth.mjs handle <factory worktree> (--need <need.json> | --signature "<verb target>" [--proposed X] [--trying-to "..."])
              [--effort E] [--effort-dir DIR] [--session S] [--role R]
              [--answer '<json>' [--followup '<json>'] --by WHO]
   Prints the result as JSON. Without --answer, an action with no recorded decision stays on hold
-  (pending: true) and nothing is written. --followup gives the reply to a follow-up question.`;
+  (pending: true) and nothing is written. --followup gives the reply to a follow-up question.
+  The first argument is the effort's factory worktree (tools/factory-commit.mjs path <repo> --name <effort>);
+  a git checkout not on a factory/* branch is refused. An answer may define a repo category (Patrick only):
+  '{"answer":"allow","category":"O","scope":"...","duration":"permanent","new_category":{"id":"O","name":"...","description":"..."}}'`;
 
 async function main(argv) {
   const [cmd, ...rest] = argv;
   const { pos, flags } = parseArgs(rest);
   if (cmd !== 'handle' || !pos[0]) { console.error(USAGE); return cmd ? 2 : 0; }
+  // Growth writes .factory only in a factory worktree (branch factory/*), never in a main checkout.
+  if (spawnSync('git', ['rev-parse', '--git-dir'], { cwd: pos[0], windowsHide: true }).status === 0) assertFactoryBranch(path.resolve(pos[0]));
   const need = typeof flags.need === 'string'
     ? JSON.parse(readFileSync(flags.need, 'utf8').replace(/^﻿/, ''))
     : { kind: 'unmapped_action', signature: flags.signature, proposed_category: flags.proposed, trying_to: flags['trying-to'] };
