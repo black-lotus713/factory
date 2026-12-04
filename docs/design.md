@@ -95,12 +95,23 @@ conflict, an ambiguity) stops and reports `ESCALATE` instead of pushing through.
 resumes it as a copy on a stronger model:
 
 ```
-claude --bg --resume <id> --model opus "<launch prompt>"
+claude --bg --resume <full id> --model opus "<launch prompt>"
 ```
 
 The spike showed this forks the conversation with full context onto the new model under a new id (T7). The
 orchestrator records the new id and removes the old session with `claude rm` once the copy no longer needs the
 worktree (`claude rm` also removes the session's worktree, which the copy is still working in).
+
+**Resume by full id, check every launch (D69, Patrick 2026-12-04).** `claude --bg --resume <8-char id>` with
+flags opened the interactive "Resume session" picker inside the background session, which blocked forever ("No
+sessions match"). Everything that resumes (parents, the watchdog's restart, wake and probe) passes the **full**
+`sessionId` from `claude agents --json --all` (its `id` field is the short id): `state.md` keeps the short
+printed id, and `tools/agents.mjs resolve <short id or name> [--name N]` turns it into the full one (by id prefix,
+narrowed by name; not found or ambiguous fails closed and nothing is resumed). Right after every launch and resume,
+`tools/agents.mjs check` reads the listing again (up to 15 s): `status: waiting` or `state: blocked` is a failed
+launch, reported (to Patrick; the watchdog notifies once) and never retried in a loop; a listed pid that no longer
+runs counts as gone. Passing any flag with a resume always starts a copy with a new id: record it and register
+its heartbeat again; a plain resume keeps the id.
 
 **The integrator and conflicts (D68):** code is organised by layer, never per feature to dodge conflicts, so
 parallel items overlap in shared layer files as a matter of course; the integrator merges those overlaps
@@ -189,9 +200,18 @@ messages at all, so its parent's PAUSE, REVOKE or ABORT would queue silently, an
 it is stopped (U2). A session that holds by ending its turn stays reachable and keeps a parent's message separate
 from Patrick's answer. Then:
 
-- **Hold in place** (idle, context intact) when the answer is likely the same day.
-- **Stop with a handoff** (status file complete, session stopped, concurrency slot freed) when it will wait
-  overnight. It is resumed when Patrick answers.
+- **Stop with a handoff** (status file complete, session stopped, concurrency slot freed) is the default for any
+  hold expected to last over about an hour (D71): a background session held idle for hours can lose its process.
+  The parent sends `PAUSE` with the text `stop with a handoff`, the session sets `stopped_handoff`, the parent
+  stops it. It is resumed (full id, Section 4) when Patrick answers, with the answer already in its inbox.
+- **Hold in place** (idle, context intact) only when the answer is expected within the hour.
+- Before relaying any answer to a held session, its parent checks it is still alive (`tools/agents.mjs check`:
+  `claude agents --json --all` and the listed pid). Gone: the answer goes into its inbox and the session is
+  resumed with its full id and a prompt to read its inbox, instead of a message to a session that isn't there.
+- **Answers that imply outward actions (D72).** When Patrick's answer implies outward actions (e.g. a stack that
+  needs `npm install` and a Docker image pull), the orchestrator classifies each against the profile
+  (`profile.mjs classify ... --effort <effort>`) for the session that will do them, and asks for every missing
+  permission or binding in the same batch, before relaying the answer. It never grants them itself.
 
 ### 5.4 The repo profile
 
@@ -312,7 +332,8 @@ and skills still run from the factory (nothing vendored).
   UserPromptSubmit running it with `--turn-start` (the turn-start marker). Both only write the heartbeat file; they
   never message (Section 7.2). Parsed and merged, every existing key and hook kept, a factory heartbeat hook
   already there updated in place per event (never doubled; re-running changes nothing). Invalid JSON is refused,
-  nothing written.
+  nothing written. The user-level install (`install.mjs --user-heartbeat`, Section 11.1, D70) is recommended
+  instead: a repo-level hook is lost on any branch that lacks the file (the gate).
 - These files are the **repo's rules (M)**. They are committed only on branch `factory/install`, in its own
   worktree `<FACTORY_HOME>\efforts\<repo>\install\factory-wt` (started from main by default, `--no-track`), by
   `factory-commit.mjs commit-install` (install mode). Its allowlist is exactly `.claude/skills/orchestrate/**`
@@ -568,6 +589,22 @@ holds `cwd` (longest wins); else the environment (manual runs); else it writes n
 the main checkout, which Patrick's own sessions share, so it is registered by id only. FACTORY_HOME is `--home`,
 the environment, else `C:\factory-home`. The hook always exits 0.
 
+**Where the hook is installed (D70, decided by the managing session 2026-12-04).** A session whose branch is reset
+to the gate loses a repo-level hook (the gate carries no `.claude/settings.json`), and its heartbeat froze. So the
+recommended install is **user level**: `node C:\factory\tools\install.mjs --user-heartbeat` merges the same two
+hooks into `~/.claude/settings.json` (`FACTORY_USER_SETTINGS`, else `CLAUDE_CONFIG_DIR\settings.json`, else the
+home folder's; `--settings F` for another file): parsed and merged, every key and hook kept, idempotent, the file
+copied once to `settings.json.factory-backup` before the factory's first change, invalid JSON refused; `--remove`
+takes the factory hooks out again. The hook then runs for every Claude Code session on the machine (about 75 ms of
+node start-up per tool call), and writes only for sessions in the registry: an unregistered session resolves to
+nothing and nothing is written. The repo-level option (`--with-heartbeat`) stays. **No double writes:** the
+user-level commands carry `--user-level`; a hook invocation without it (repo level) writes nothing when the
+user-level settings carry a `--user-level` heartbeat hook for the same event and the same FACTORY_HOME (chosen over
+a per-invocation guard file: one small read, no shared state, and a repo hook for another FACTORY_HOME, such as a
+dry run's, keeps working). `heartbeat.mjs register` warns (and registers anyway) when neither the user-level
+settings nor the session's worktree `.claude\settings.json` (or `settings.local.json`) carries the hook; without
+`--cwd` it can check only the user level.
+
 ### 11.2 The helper
 
 ```
@@ -699,7 +736,8 @@ Typical resources (the profile declares the real ones):
    (`inbox.mjs changed`; the last-read stamps survive in `inbox\<orchestrator>.seen.json`). No "report your
    state" message: the files are the report. A replacement coordinator does the same for its own children.
 4. Apply the missing-session policy (13.2) to anything missing, and to any child it shows as interrupted (listed
-   idle in a working state with a heartbeat older than 20 minutes, as after a usage limit; D66).
+   idle in a working state with a heartbeat older than 20 minutes, as after a usage limit; D66). Every resume uses
+   the full id and is checked right after (Section 4, D69).
 5. Reconcile the machine lease ledger: `node C:\factory\tools\leases.mjs reconcile` with the agents listing, then
    compare the ledger's holders for this effort with the status files.
 6. Outstanding answers and grants are already in the children's inboxes, which survive a stop. Ring every child
@@ -714,7 +752,7 @@ picture from files in under a minute and caught the missing worker (T10).
 | Situation | Action |
 |---|---|
 | Stopped, last state `done` or `ready_for_integration` | Mark finished; cleanup handles the rest |
-| Stopped mid-work, worktree intact | **Resume the same session** (`claude --bg --resume <id>`, no flags, keeps the id) with: "You were interrupted. Re-read your status file and log, check your worktree and the remote against `gh_writes`, then carry on." |
+| Stopped mid-work, worktree intact | **Resume the same session** (`claude --bg --resume <full id>`, no flags, keeps the id; the full id from `tools/agents.mjs resolve`, then `agents.mjs check`: blocked goes to Patrick, not retried) with: "You were interrupted. Re-read your status file and log, check your worktree and the remote against `gh_writes`, then carry on." |
 | Resume fails | **Relaunch** with the same name and role brief plus a handoff from its status file, log and worktree |
 | Listed idle in a working state (`launching`, `planning`, `building`, `checking`), heartbeat older than 20 minutes | Interrupted (e.g. by a usage limit; D66): send "You were interrupted. Re-read your status file and inbox, then carry on." |
 | Third unexpected stop within an hour (a usage limit doesn't count), or a worktree or live target in a state the status file doesn't explain | **Escalate to Patrick**; no retry |
@@ -733,8 +771,11 @@ Applies to all of them:
 
 A Windows scheduled task (`tools/watchdog.ps1`) checks every 10 minutes that the orchestrator named in the effort's
 `state.md` is alive (`claude agents --json --all`). If not, it restarts it **once** (`claude --bg --resume
-<orchestrator id>`); if that fails, or the orchestrator dies again, it notifies Patrick with a Windows
-notification. The script never registers itself; it carries a commented `Register-ScheduledTask` example.
+<full orchestrator id>`); if that fails, or the orchestrator dies again, it notifies Patrick with a Windows
+notification. Every resume it makes (restart, wake, probe) first resolves the short id in `state.md` to the full
+`sessionId` (`tools/agents.mjs resolve`, by id and name; not found or ambiguous => nothing resumed, one
+notification), and reads the listing again after it: blocked (`status: waiting` / `state: blocked`) is a
+failure, notified once and never retried (D69). The script never registers itself; it carries a commented `Register-ScheduledTask` example.
 It needs only the two first lines of `state.md`, so efforts started before D65 are covered unchanged.
 
 **Usage limits: the alarm clock (D65-D67, Patrick 2026-12-04).** When the account hits a usage limit every session
@@ -754,8 +795,8 @@ the alarm clock; the wake-up is automatic.
   keep the latest reset. A new hold shows one Windows notification. While it is active (reset unknown or ahead)
   the watchdog restarts nothing, counts no restart and sends no "died again" alert; an effort whose orchestrator
   is gone joins the hold.
-- *Wake:* the first tick at or after `resets_at` + 2 min resumes the orchestrator with `claude --bg --resume <id>`
-  (no flags, same id) and a self-contained wake prompt: run the restart protocol, resume missing children per
+- *Wake:* the first tick at or after `resets_at` + 2 min resumes the orchestrator with `claude --bg --resume <full
+  id>` (no flags, same id) and a self-contained wake prompt: run the restart protocol, resume missing children per
   13.2, and send each interrupted child (13.2) its message. The prompt spells the step out because an orchestrator
   launched earlier runs on a brief rendered without it. The resume prompt is the watchdog's only channel; it writes
   no inbox entry (it is not the orchestrator's `.parent`). The effort is marked woken (the file goes when every
@@ -808,7 +849,8 @@ C:\factory\                                  (the factory repo, in git, reviewed
   skills\*\SKILL.md                          tune-categories and the orchestrated-mode pipeline skills
   templates\orchestrate\SKILL.md             the launcher skill install.mjs renders into a repo
   tools\status.mjs, heartbeat.mjs, inbox.mjs, leases.mjs, decisions.mjs, profile.mjs, adopt.mjs, scan.mjs, growth.mjs,
-       factory-commit.mjs, start-effort.mjs, install.mjs, check-gate.mjs, watchdog.ps1, dry-run.mjs
+       factory-commit.mjs, start-effort.mjs, install.mjs, check-gate.mjs, usage-limit.mjs, agents.mjs, watchdog.ps1,
+       dry-run.mjs
   schemas\                                   JSON Schemas
 ```
 
@@ -903,6 +945,13 @@ When an effort closes, its folder is archived outside git and only a summary is 
   the dry run: `npm run dry-run -- check` prints, per session, whether its heartbeat file exists; the orchestrator
   is registered by id only, so its heartbeat confirms the prefix match (D60).
 
+- **Blocked after a launch or resume (D69):** `agents.mjs check` and the watchdog treat `state: blocked` as a
+  failure. The spike (T1) also saw `state: blocked` on a session that had ended its turn with a question, which is
+  how factory sessions hold; a resumed session that holds within the check's 15 s would be reported as a failed
+  launch (reported, not retried; Patrick looks). Not yet seen in practice.
+- **Liveness by pid (D71):** `agents.mjs check` counts a listed busy/idle session whose `pid` no longer runs as
+  gone. Whether a held idle session that "lost its process" still lists a pid, or drops out of the listing, is not
+  yet known; both read as gone.
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.
 - **Usage-limit stall with a listed orchestrator (D66):** a no-message hold whose orchestrator stays listed idle is
@@ -923,6 +972,7 @@ When an effort closes, its folder is archived outside git and only a summary is 
 | Purpose | Command |
 |---|---|
 | Adopt a repo | `node C:\factory\tools\adopt.mjs <repo>`, then the `tune-categories` skill |
+| Heartbeat hooks, user level (recommended) | `node C:\factory\tools\install.mjs --user-heartbeat` (merges into `~/.claude/settings.json`, backup first; `--remove` undoes) |
 | Install the launcher | `node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push` (branch `factory/install`; Patrick merges it) |
 | Start an effort | `/orchestrate <effort>` in the repo, or `node C:\factory\tools\start-effort.mjs <repo> --effort <e> --grants-file <f> --readme <f> --print`, then the same with `--approve` on Patrick's go |
 | Gate backstop | `node C:\factory\tools\check-gate.mjs <repo> --gate <gate> --main <main> [--fetch]` (exit 3: factory/install is in the gate; tell Patrick) |
@@ -931,8 +981,10 @@ When an effort closes, its folder is archived outside git and only a summary is 
 | Watch or answer one | `claude attach <name>`; **←** back to the agent view, **Ctrl+Z** back to the shell; the session keeps running |
 | Recent output | `claude logs <name>` |
 | Stop / remove | `claude stop <id>`, `claude rm <id>` (also removes its worktree) |
-| Continue a stopped session | `claude --bg --resume <id>` |
-| Escalate a session's model | `claude --bg --resume <id> --model opus "<launch prompt>"` (forks a copy) |
+| Full id for a resume | `node C:\factory\tools\agents.mjs resolve <short id or name> [--name N]` (never resume with the short id) |
+| Check a launch or resume | `node C:\factory\tools\agents.mjs check <id> --name <n>` (exit 3 blocked: report; 4 gone) |
+| Continue a stopped session | `claude --bg --resume <full id>` |
+| Escalate a session's model | `claude --bg --resume <full id> --model opus "<launch prompt>"` (forks a copy: new id, register it again) |
 | Inbox and doorbells | `node C:\factory\tools\inbox.mjs append <child> --from <parent> --kind <K> ...` / `changed --by <parent>` / `due --by <parent>` / `former --by <parent>` / `read <me> --as <me>` / `ack <me> --seq N --as <me>` |
 | Status snapshot | `node C:\factory\tools\status.mjs update ...` / `show <name>` / `answer <name> <need> ...` |
 | Leases | `node C:\factory\tools\leases.mjs <request, release, revoke, reconcile or show> ...` |
