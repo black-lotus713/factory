@@ -5,6 +5,8 @@
 // K, L and M are Patrick-only, always: no binding, role grant or authority grant can carry them.
 // Repo categories (profile `categories`, ids O-Z then OO-ZZ) are an additive, always-grantable layer that
 // only Patrick's answers create; they are never K, L, M or a base letter.
+// Authority files also state `factory_commit: ["orchestrator"]`: the orchestrator alone may commit and push the
+// effort's factory/* branch through tools/factory-commit.mjs. Not a category; no other role may hold it.
 import path from 'node:path';
 import { readFileSync, readdirSync, existsSync, mkdirSync, openSync, writeSync, closeSync, fsyncSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -16,6 +18,14 @@ import { signature, isRepoCategoryId } from './decisions.mjs';
 export const ALL_CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
 export const PATRICK_ONLY = ['K', 'L', 'M'];
 export const SESSION_CATEGORIES = ALL_CATEGORIES.filter((c) => !PATRICK_ONLY.includes(c));
+/** The only role an authority file may name in `factory_commit` (commit + push factory/* via factory-commit.mjs). */
+export const FACTORY_COMMIT_ROLES = Object.freeze(['orchestrator']);
+
+/** Does this authority data give the orchestrator the factory-commit right? (Not a category; implies none.) */
+export function hasFactoryCommitRight(data) {
+  return Array.isArray(data?.factory_commit) && data.factory_commit.includes('orchestrator')
+    && data.factory_commit.every((w) => FACTORY_COMMIT_ROLES.includes(w));
+}
 export { isRepoCategoryId };
 
 /** Repo category ids a profile declares (valid ids only). */
@@ -244,6 +254,8 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
     profile_version: profile_version ?? profile?.version ?? null,
     grants: Object.fromEntries(Object.entries(grants).map(([k, v]) => [k, [...new Set(v)]])),
   };
+  // The orchestrator's one git write (D35): not a category, implies none, never given to another role.
+  data.factory_commit = [...FACTORY_COMMIT_ROLES];
   const repoCats = (profile?.categories || []).filter((c) => isRepoCategoryId(c?.id))
     .map((c) => ({ id: c.id, name: String(c.name), description: String(c.description) }));
   if (repoCats.length) data.repo_categories = repoCats;
@@ -262,6 +274,13 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   out.push('```json');
   out.push(JSON.stringify(data, null, 2));
   out.push('```');
+  out.push('');
+  out.push('## Factory commits (`factory_commit`)');
+  out.push('');
+  out.push(`The orchestrator, and no other role or session, may commit and push this effort's \`factory/${md(effort)}\``);
+  out.push('branch, only through tools/factory-commit.mjs (`.factory/` paths only, never main), while it holds the');
+  out.push('`factory-config:<repo>` lease. This is not a category and implies none: beyond it the orchestrator holds');
+  out.push('only its grants above.');
   out.push('');
   if (repoCats.length) {
     out.push('## Repo categories (defined by Patrick for this repo; never K, L or M)');
@@ -318,6 +337,19 @@ export function validateAuthority(text) {
     if (ALL_CATEGORIES.includes(id) || !isRepoCategoryId(id)) errors.push(`/repo_categories/${i}: ${JSON.stringify(id)} is not a repo category id`);
     else if (repoIds.indexOf(id) !== i) errors.push(`/repo_categories/${i}: duplicate ${id}`);
   });
+  // factory_commit: only the orchestrator, ever (checked in code, not only by the schema). It is not a category.
+  if (data && typeof data === 'object' && data.factory_commit !== undefined) {
+    const fc = data.factory_commit;
+    if (!Array.isArray(fc)) errors.push('/factory_commit: must be a list naming only "orchestrator"');
+    else {
+      fc.forEach((who, i) => {
+        if (!FACTORY_COMMIT_ROLES.includes(who)) {
+          errors.push(`/factory_commit/${i}: ${JSON.stringify(who)} may not commit factory files; only the orchestrator may`);
+        }
+      });
+      if (new Set(fc).size !== fc.length) errors.push('/factory_commit: duplicate entries');
+    }
+  }
   if (data && typeof data.grants === 'object' && data.grants) {
     for (const [who, cats] of Object.entries(data.grants)) {
       for (const c of Array.isArray(cats) ? cats : []) {

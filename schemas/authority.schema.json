@@ -25,6 +25,12 @@
         }
       }
     },
+    "factory_commit": {
+      "description": "Who may commit and push this effort's factory/* branch, only through tools/factory-commit.mjs. Only the orchestrator, ever. Not a category and implies none.",
+      "type": "array",
+      "maxItems": 1,
+      "items": { "const": "orchestrator" }
+    },
     "repo_categories": {
       "description": "The repo categories declared by the profile this file was rendered from. A grant may name only these beyond A-J and N.",
       "type": "array",
