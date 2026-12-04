@@ -5,9 +5,10 @@
 // The category is a base letter A-N, or a repo category (O-Z, then OO-ZZ) that the repo profile declares or
 // that the answer itself defines with `new_category: { id, name, description }` (Patrick only; never K/L/M).
 import path from 'node:path';
+import { readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { appendLine, readJsonl, codedError } from './lib/fsutil.mjs';
+import { appendLine, readJsonl, codedError, sha256, retrySharing } from './lib/fsutil.mjs';
 import { validate, loadSchema } from './lib/jsonschema.mjs';
 
 export const CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
@@ -126,6 +127,40 @@ export function record(repoDir, { signature: sig, question, answer, answered_by,
   if (!v.ok) throw codedError('INVALID_DECISION', v.errors.join('; '), { errors: v.errors });
   appendLine(decisionsPath(repoDir), entry);
   return entry;
+}
+
+// ---------- line references (D54) ----------
+// A decisions line is named by the sha256 of its exact text (no line ending): `sha256:<64 hex>`. An authority version
+// approved through growth carries this reference to the line holding Patrick's answer.
+export const DECISION_REF_RE = /^sha256:[0-9a-f]{64}$/;
+export const decisionLineRef = (lineText) => `sha256:${sha256(String(lineText).replace(/\r$/, ''))}`;
+
+function rawLines(repoDir) {
+  const file = decisionsPath(repoDir);
+  if (!existsSync(file)) return [];
+  return retrySharing(() => readFileSync(file, 'utf8')).split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim());
+}
+
+/** The line (parsed, plus its ref) whose text hashes to ref, or null. A torn or non-JSON line never matches. */
+export function findDecisionByRef(repoDir, ref) {
+  if (typeof ref !== 'string' || !DECISION_REF_RE.test(ref)) return null;
+  for (const line of rawLines(repoDir)) {
+    if (decisionLineRef(line) !== ref) continue;
+    try { return { ref, entry: JSON.parse(line), line }; } catch { return null; }
+  }
+  return null;
+}
+
+/** The ref of the (last) line recording this entry (same signature and answered_at), or null. */
+export function refForEntry(repoDir, entry) {
+  if (!entry?.signature || !entry?.answered_at) return null;
+  let found = null;
+  for (const line of rawLines(repoDir)) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e?.signature === entry.signature && e?.answered_at === entry.answered_at) found = decisionLineRef(line);
+  }
+  return found;
 }
 
 /** All recorded entries (history included). */

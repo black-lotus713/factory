@@ -9,7 +9,8 @@
 //    Growth only adds or narrows: it never edits role_grants or authority files, and never widens
 //    an existing entry. When a binding is added, the orchestrator must render a new authority
 //    version and resume the session as a copy (authority never arrives by message):
-//    `needsNewAuthority: true`.
+//    `needsNewAuthority: true`. The result's `decision_ref` (sha256 of the decisions.jsonl line holding Patrick's
+//    answer) is what profile.mjs render-authority --approved-by patrick --decision needs (D54).
 //    An answer may carry `new_category: { id, name, description }` (Patrick only): the repo category is added
 //    to the profile's `categories` with the entry. Growth never invents a category; a recorded answer naming a
 //    repo category the profile doesn't declare (and doesn't define) holds.
@@ -23,7 +24,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { resolve as resolveDecision, signature } from './decisions.mjs';
+import { resolve as resolveDecision, signature, lookup, refForEntry } from './decisions.mjs';
 import { loadProfile, writeProfileVersion, classify, loadAuthority, PATRICK_ONLY, ALL_CATEGORIES, repoCategoryIds } from './profile.mjs';
 import { assertFactoryBranch, assertConfigLease } from './factory-commit.mjs';
 import { codedError } from './lib/fsutil.mjs';
@@ -105,9 +106,12 @@ export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
     const held = c.resolution === 'grantable' ? holds(effortDir, who, c.category) : null;
     const stale = c.resolution === 'grantable' && authorityProfileVersion(effortDir) !== null
       && authorityProfileVersion(effortDir) < cur.version;
+    const needsNewAuthority = c.resolution === 'grantable' && (held === false || stale);
+    // The answer behind the binding (growth bindings carry decision: <signature>), for render-authority --decision.
+    const prior = needsNewAuthority && c.entry?.decision ? lookup(repoDir, c.entry.decision, { effort }) : null;
     return {
       ...base, resolution: c.resolution, category: c.category, entry: c.entry, source: 'profile', decision: null, asked: 0,
-      needsNewAuthority: c.resolution === 'grantable' && (held === false || stale),
+      needsNewAuthority, decision_ref: prior ? refForEntry(repoDir, prior) : null,
     };
   }
 
@@ -183,7 +187,7 @@ export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
     needsNewAuthority = true;
   }
   return {
-    ...base, resolution, category: d.category, entry, source: r.source, decision: d, asked: r.asked,
+    ...base, resolution, category: d.category, entry, source: r.source, decision: d, decision_ref: refForEntry(repoDir, d), asked: r.asked,
     needsNewAuthority, grantMissing: resolution === 'grantable' ? holds(effortDir, who, d.category) === false : false,
     profileVersion: w.version, profileChanged: true, path: w.path,
   };

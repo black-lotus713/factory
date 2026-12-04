@@ -36,9 +36,13 @@
       "const": { "integrator": { "branches": ["factory/*"], "except": ["factory/install"], "paths": [".factory/"] } }
     },
     "approved_by": {
-      "description": "Who approved this version (start-effort --approve after Patrick's go; growth: Patrick's recorded answer, D25). Together with approved_at; a file without both is a draft or an older file and is never launched.",
+      "description": "Who approved this version (start-effort --approve after Patrick's go; growth: Patrick's recorded answer, D25). Only patrick or patrick-direct (D53). Together with approved_at; a file without both is a draft or an older file and is never launched.",
+      "enum": ["patrick", "patrick-direct"]
+    },
+    "approved_decision": {
+      "description": "For a version approved through growth (Patrick's recorded answer, D25): the decisions.jsonl line holding that answer, as sha256:<hash of the line text>. Checked by profile.mjs writeGrowthAuthority (D54).",
       "type": "string",
-      "minLength": 1
+      "pattern": "^sha256:[0-9a-f]{64}$"
     },
     "approved_at": {
       "description": "When it was approved (ISO date-time; checked fully in code).",

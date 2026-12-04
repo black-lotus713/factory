@@ -12,19 +12,24 @@
 // Approval (D41): renderAuthority without approved_by/approved_at renders a DRAFT text (start-effort keeps it as
 // authority-vN.draft.md, not a version, not hashed); approveAuthorityText adds both fields and only that text is
 // launched. validateAuthority accepts text without them (older files and drafts) but reports approved: false.
+// approved_by is only ever `patrick` or `patrick-direct` (D53). A version approved through growth (Patrick's recorded
+// answer, D25) also names that answer: `approved_decision: "sha256:<hash of the decisions.jsonl line>"`, and
+// writeGrowthAuthority checks the line exists, was answered by Patrick and matches the change (D54).
 import path from 'node:path';
 import { readFileSync, readdirSync, existsSync, mkdirSync, openSync, writeSync, closeSync, fsyncSync, writeFileSync, unlinkSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteJson, readJson, sha256, codedError, retrySharing } from './lib/fsutil.mjs';
 import { validate, loadSchema } from './lib/jsonschema.mjs';
 import { parse as parseYaml, stringify as stringifyYaml } from './lib/yaml.mjs';
-import { signature, isRepoCategoryId } from './decisions.mjs';
+import { signature, isRepoCategoryId, PATRICK_ANSWERERS, findDecisionByRef, DECISION_REF_RE } from './decisions.mjs';
 
 export const ALL_CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
 export const PATRICK_ONLY = ['K', 'L', 'M'];
 export const SESSION_CATEGORIES = ALL_CATEGORIES.filter((c) => !PATRICK_ONLY.includes(c));
 /** The only role an authority file may name in `factory_commit` (commit + push factory/* via factory-commit.mjs). */
 export const FACTORY_COMMIT_ROLES = Object.freeze(['orchestrator']);
+/** The only values approved_by may hold (D53): Patrick, or Patrick answering directly in a session. */
+export const APPROVERS = Object.freeze([...PATRICK_ANSWERERS]);
 
 /** Does this authority data give the orchestrator the factory-commit right? (Not a category; implies none.) */
 export function hasFactoryCommitRight(data) {
@@ -257,7 +262,7 @@ const scopeText = (s) => [].concat(s).map(md).join('; ');
  * Render an authority file (markdown) from the profile plus Patrick's per-effort grants.
  * The machine-readable part is the single ```json block.
  */
-export function renderAuthority(profile, { effort, version, grants, profile_version, approved_by, approved_at } = {}) {
+export function renderAuthority(profile, { effort, version, grants, profile_version, approved_by, approved_at, approved_decision } = {}) {
   checkGrants(grants, repoCategoryIds(profile));
   if (!Number.isInteger(version) || version < 1) throw codedError('INVALID_AUTHORITY', 'version must be a positive integer');
   if (typeof effort !== 'string' || !effort.trim()) throw codedError('INVALID_AUTHORITY', 'effort is required');
@@ -276,6 +281,13 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
     .map((c) => ({ id: c.id, name: String(c.name), description: String(c.description) }));
   if (repoCats.length) data.repo_categories = repoCats;
   if (approved_by !== undefined || approved_at !== undefined) Object.assign(data, approvalFields(approved_by, approved_at));
+  if (approved_decision !== undefined) {
+    if (!data.approved_by) throw codedError('INVALID_AUTHORITY', 'approved_decision only goes with an approval (approved_by)');
+    if (typeof approved_decision !== 'string' || !DECISION_REF_RE.test(approved_decision)) {
+      throw codedError('INVALID_AUTHORITY', `approved_decision must be sha256:<64 hex>, got ${JSON.stringify(approved_decision)}`);
+    }
+    data.approved_decision = approved_decision;
+  }
   const v = validate(loadSchema('authority'), data);
   if (!v.ok) throw codedError('INVALID_AUTHORITY', v.errors.join('; '), { errors: v.errors });
 
@@ -343,10 +355,14 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
 
 const APPROVED_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 const DRAFT_LINE = 'NOT APPROVED: a draft until Patrick approves it (start-effort.mjs --approve). Never launched as it is.';
-const approvalLine = (data) => (data.approved_by ? `Approved by ${md(data.approved_by)} at ${md(data.approved_at)}.` : DRAFT_LINE);
+const approvalLine = (data) => (data.approved_by
+  ? `Approved by ${md(data.approved_by)} at ${md(data.approved_at)}${data.approved_decision ? ` (his recorded answer, decisions line ${data.approved_decision})` : ''}.`
+  : DRAFT_LINE);
 
 function approvalFields(by, at) {
-  if (typeof by !== 'string' || !by.trim()) throw codedError('INVALID_AUTHORITY', 'approved_by must name who approved (e.g. patrick)');
+  if (typeof by !== 'string' || !APPROVERS.includes(by.trim())) {
+    throw codedError('INVALID_APPROVER', `approved_by must be ${APPROVERS.join(' or ')}, got ${JSON.stringify(by)}: only Patrick approves authority`);
+  }
   const when = at ?? new Date().toISOString();
   if (typeof when !== 'string' || !APPROVED_AT_RE.test(when) || Number.isNaN(Date.parse(when))) {
     throw codedError('INVALID_AUTHORITY', `approved_at must be an ISO date-time, got ${JSON.stringify(at)}`);
@@ -356,7 +372,7 @@ function approvalFields(by, at) {
 
 /** Is this authority data approved (approved_by and approved_at both present and well-formed)? */
 export function isApprovedAuthority(data) {
-  return !!data && typeof data.approved_by === 'string' && !!data.approved_by.trim()
+  return !!data && typeof data.approved_by === 'string' && APPROVERS.includes(data.approved_by)
     && typeof data.approved_at === 'string' && APPROVED_AT_RE.test(data.approved_at) && !Number.isNaN(Date.parse(data.approved_at));
 }
 
@@ -432,7 +448,11 @@ export function validateAuthority(text) {
     const hasBy = data.approved_by !== undefined;
     const hasAt = data.approved_at !== undefined;
     if (hasBy !== hasAt) errors.push('/approved_by, /approved_at: both or neither');
-    else if (hasBy && !isApprovedAuthority(data)) errors.push('/approved_by, /approved_at: approved_by must be a name and approved_at an ISO date-time');
+    else if (hasBy && !isApprovedAuthority(data)) errors.push(`/approved_by, /approved_at: approved_by must be ${APPROVERS.join(' or ')} and approved_at an ISO date-time`);
+    if (data.approved_decision !== undefined) {
+      if (!hasBy) errors.push('/approved_decision: only together with approved_by and approved_at');
+      if (typeof data.approved_decision !== 'string' || !DECISION_REF_RE.test(data.approved_decision)) errors.push('/approved_decision: must be sha256:<64 hex>');
+    }
   }
   const uniq = [...new Set(errors)];
   return { ok: uniq.length === 0, errors: uniq, data, approved: uniq.length === 0 && isApprovedAuthority(data) };
@@ -510,6 +530,64 @@ export function approveAuthorityDraft(effortDir, { by = 'patrick', at, expectTex
   return w;
 }
 
+/**
+ * Growth's approved authority version (D25, D54): Patrick's recorded answer approves it, and the version names that
+ * answer's decisions.jsonl line (`decision`: sha256:<hash of the line>, growth prints it as decision_ref).
+ * Refuses (nothing written) unless:
+ *   - by is patrick or patrick-direct;
+ *   - the line exists in <repoDir>/.factory/decisions.jsonl (DECISION_NOT_FOUND), was answered_by patrick or
+ *     patrick-direct (NOT_PATRICK), is an allow (DECISION_MISMATCH), and an effort-scoped answer is this effort's;
+ *   - the current profile holds the binding growth wrote for it (decision = its signature, same category, applying
+ *     to this effort), else DECISION_MISMATCH;
+ *   - the effort's newest authority version exists and is approved (BASE_NOT_APPROVED), and the new grants are
+ *     exactly its grants plus, at most, the decision's category for some roles/sessions: nothing removed, nothing
+ *     else added (DECISION_MISMATCH). With nothing added the profile must have moved past that version's.
+ */
+export function writeGrowthAuthority(repoDir, effortDir, { effort, grants, by = 'patrick', decision } = {}) {
+  if (typeof by !== 'string' || !APPROVERS.includes(by)) throw codedError('INVALID_APPROVER', `approved_by must be ${APPROVERS.join(' or ')}, got ${JSON.stringify(by)}`);
+  if (typeof decision !== 'string' || !DECISION_REF_RE.test(decision)) {
+    throw codedError('DECISION_REQUIRED', 'an authority version approved by Patrick\'s recorded answer must name its decisions line: --decision sha256:<hash> (growth prints it as decision_ref)');
+  }
+  const cur = loadProfile(repoDir);
+  if (!cur) throw codedError('NO_PROFILE', `no profile in ${factoryDir(repoDir)}`);
+  const found = findDecisionByRef(repoDir, decision);
+  if (!found) throw codedError('DECISION_NOT_FOUND', `no line ${decision} in ${path.join(factoryDir(repoDir), 'decisions.jsonl')}`);
+  const d = found.entry;
+  if (!PATRICK_ANSWERERS.includes(d.answered_by)) {
+    throw codedError('NOT_PATRICK', `decisions line ${decision} was answered by ${JSON.stringify(d.answered_by)}, not Patrick: it approves nothing`);
+  }
+  const mismatch = (why) => codedError('DECISION_MISMATCH', `decisions line ${decision} (${d.answer} ${d.category} for "${d.signature}") does not match this change: ${why}`);
+  if (d.answer !== 'allow') throw mismatch('it is not an allow');
+  if (d.duration === 'effort' && d.effort !== effort) throw mismatch(`it is scoped to effort ${JSON.stringify(d.effort)}, not ${JSON.stringify(effort)}`);
+  const bound = (cur.profile.bindings || []).some((b) => b?.decision === d.signature && b.category === d.category && bindingApplies(b, effort));
+  if (!bound) throw mismatch(`profile v${cur.version} has no binding for it (run growth first)`);
+  checkGrants(grants, repoCategoryIds(cur.profile));
+  const prev = loadAuthority(effortDir);
+  if (!prev) throw codedError('NO_AUTHORITY', `no authority version in ${effortDir}: growth extends an approved one`);
+  if (!prev.approved) throw codedError('BASE_NOT_APPROVED', `${prev.path} is not approved: growth never builds on an unapproved version`);
+  const before = prev.data.grants || {};
+  let added = 0;
+  for (const who of new Set([...Object.keys(before), ...Object.keys(grants)])) {
+    const was = new Set(before[who] || []);
+    const now = new Set(grants[who] || []);
+    for (const c of was) if (!now.has(c)) throw mismatch(`it removes ${c} from ${who}`);
+    for (const c of now) {
+      if (was.has(c)) continue;
+      if (c !== d.category) throw mismatch(`it adds ${c} to ${who}`);
+      added++;
+    }
+  }
+  if (!added && !(Number.isInteger(prev.data.profile_version) && prev.data.profile_version < cur.version)) {
+    throw mismatch(`it changes nothing (same grants as ${path.basename(prev.path)}, rendered from profile v${prev.data.profile_version})`);
+  }
+  const text = renderAuthority(cur.profile, {
+    effort, version: prev.version + 1, grants, profile_version: cur.version, approved_by: by, approved_decision: decision,
+  });
+  const w = writeAuthorityVersion(effortDir, text);
+  try { unlinkSync(authorityDraftPath(effortDir, w.version)); } catch { /* no draft of this version */ }
+  return { ...w, decision, added };
+}
+
 // ---------- CLI ----------
 
 function parseArgs(argv) {
@@ -533,11 +611,14 @@ const USAGE = `usage:
                                                   grantable / patrick_only / denied / hold; a binding
                                                   tagged with an effort grants only under that --effort
   profile.mjs render-authority <repo> --effort E --grants '{"worker":["A","B"]}'
-              [--version N] [--write <effortDir> [--approved-by patrick]]
+              [--version N] [--write <effortDir> [--approved-by patrick --decision sha256:<hash>]]
                                                   print an authority file; --write keeps it as the DRAFT of the
                                                   next version (authority-vN.draft.md), or, with --approved-by
-                                                  (growth: Patrick's recorded answer approves it, D25), writes the
-                                                  approved immutable authority-vN.md
+                                                  (patrick or patrick-direct; growth: Patrick's recorded answer
+                                                  approves it, D25) and --decision (the decisions.jsonl line holding
+                                                  that answer: growth's decision_ref), writes the approved immutable
+                                                  authority-vN.md, after checking the line is his and matches the
+                                                  change (D54)
   profile.mjs validate-authority <authority.md>`;
 
 function main(argv) {
@@ -575,14 +656,19 @@ function main(argv) {
       const effortDir = typeof flags.write === 'string' ? flags.write : null;
       const version = typeof flags.version === 'string' ? Number(flags.version)
         : effortDir ? (versionsOf(effortDir, 'authority').at(-1) || 0) + 1 : 1;
-      const by = typeof flags['approved-by'] === 'string' ? flags['approved-by'] : undefined;
-      const text = renderAuthority(cur.profile, {
-        effort: flags.effort, version, grants, profile_version: cur.version, ...(by && effortDir ? { approved_by: by } : {}),
-      });
+      const by = flags['approved-by'] === undefined ? undefined : String(flags['approved-by']);
+      if (by !== undefined && !effortDir) throw codedError('BAD_ARGS', '--approved-by only goes with --write <effortDir>');
+      if (by !== undefined) {
+        const w = writeGrowthAuthority(pos[0], effortDir, {
+          effort: flags.effort, grants, by, decision: typeof flags.decision === 'string' ? flags.decision : undefined,
+        });
+        console.log(`wrote ${w.path} (approved by ${by}, decisions line ${w.decision})`);
+        return 0;
+      }
+      const text = renderAuthority(cur.profile, { effort: flags.effort, version, grants, profile_version: cur.version });
       if (effortDir) {
-        const w = by ? writeAuthorityVersion(effortDir, text) : writeAuthorityDraft(effortDir, text);
-        if (by) try { unlinkSync(authorityDraftPath(effortDir, w.version)); } catch { /* no draft of this version */ }
-        console.log(by ? `wrote ${w.path} (approved by ${by})` : `wrote draft ${w.path} (not a version until approved)`);
+        const w = writeAuthorityDraft(effortDir, text);
+        console.log(`wrote draft ${w.path} (not a version until approved)`);
       } else {
         process.stdout.write(text);
       }
