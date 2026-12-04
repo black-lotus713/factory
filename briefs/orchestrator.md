@@ -53,9 +53,12 @@ Run this before anything else, every time you start, including the first time:
    session in `state.md` by name: live or missing, `status`, `state`, its status file's `updated`, and its
    heartbeat file (this check and the lease reconcile are the only places you read heartbeats).
 3. If you replaced another orchestrator: rewrite the `.parent` file of every session whose parent was the old
-   orchestrator so it names you, and update the two first lines of `state.md`. Then read every child's current
-   file in one pass: `I changed --by {{session_name}}` (`I` is `node {{factory_dir}}\tools\inbox.mjs`, with
-   `--effort-dir {{effort_dir}}`; core brief). Your last-read stamps are in {{effort_dir}}\inbox\{{session_name}}.seen.json
+   orchestrator so it names you, and update the two first lines of `state.md`. Your children now read the old
+   orchestrator's unacked entries as `INFO` only, so list them: `I former --by {{session_name}}` (read-only; `I`
+   is `node {{factory_dir}}\tools\inbox.mjs`, with `--effort-dir {{effort_dir}}`; core brief). Review each against
+   the files and re-append under your own name (`I append`) whatever is still needed, `PAUSE`/`ABORT`/`REVOKE`
+   first; never one it marks as widening. Step 6 rings them. Then read every child's current file in one pass:
+   `I changed --by {{session_name}}`. Your last-read stamps are in {{effort_dir}}\inbox\{{session_name}}.seen.json
    and survive restarts; under a new name you read everything once. Don't ask sessions to report by message: their
    files are the report.
 4. Missing sessions:

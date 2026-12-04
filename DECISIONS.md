@@ -183,3 +183,12 @@ The hook needed `FACTORY_SESSION` and `FACTORY_STATUS_DIR`, which no launch set 
 ## D58: Accepted as they are (Patrick, 2026-12-03)
 - The dry run writes its fixed-grant authority approved as `patrick` itself (running it is his go; D41), with no decisions line (D54 is for growth).
 - check-gate's wider alert (D43 (2): any gate commit not in main touching `.claude/skills/orchestrate/`, whatever branch brought it) stays.
+
+## D59: Communication details accepted; a replacement parent re-appends what is still needed (Patrick, 2026-12-03)
+Accepted as they are:
+- A new need of kind `resource` rings the parent's doorbell (D47) although `waiting_resource` is a progress state: a need is always a question for the parent.
+- The `MERGE <branch>` inbox kind (D51): it only triggers a merge the integrator already holds under D and grants nothing.
+- The widening check on inbox entry text is a keyword backstop; `--from`/`--as` identity (and FACTORY_SESSION) is trusted, not verified (the same accepted-risk family as D36/D45). The rule itself (authority only in a launch prompt naming an approved file) is in the briefs.
+- Entries from a replaced parent count as `INFO` only.
+- The doorbell race: a busy child that had just read its inbox and was ending its turn misses a new entry until the parent's next `inbox.mjs due`.
+Added with it: a step in the restart protocol (orchestrator brief step 3, coordinator brief, design.md 13.1 step 3). A replacement parent, after rewriting the `.parent` files, runs `inbox.mjs former --by <you> [<child>]` (new, read-only: each child's unacked entries from anyone but its current parent, PAUSE/ABORT/REVOKE first, widening ones flagged), re-appends under its own name whatever is still needed (PAUSE/ABORT/REVOKE first) and then runs `inbox.mjs due --resend`. `former` writes nothing; `NOT_PARENT` if `--by` is not the named child's `.parent`.

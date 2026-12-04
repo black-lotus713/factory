@@ -51,5 +51,9 @@ down, one `I changed` pass for any number of doorbells up, `I due` at the end of
 - **Missing workers:** apply the missing-session policy in design.md Section 13.2; after a resume or relaunch run
   `I due ... --resend` (its inbox survived the stop; queued messages didn't). If the orchestrator is missing,
   continue settled work and hold at decisions until it returns.
+- **If you replaced another coordinator:** rewrite the `.parent` file of every session whose parent was the old
+  one so it names you and update your `state.md`. They read its unacked entries as `INFO` only: list them with
+  `I former --by {{session_name}}` (read-only), re-append under your own name whatever is still needed
+  (`PAUSE`/`ABORT`/`REVOKE` first; never one marked as widening), then `I due --by {{session_name}} --resend`.
 
 {{role_section}}

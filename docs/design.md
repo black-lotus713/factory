@@ -400,8 +400,9 @@ at the end of every pass, with `--resend` after a child is resumed or relaunched
 unknown kind, a `GRANT` naming a category or authority, or text that claims to grant a category, names an authority
 file or `factory_commit`/`factory_merge`/`approved_by`, is refused on append (`WIDENS_AUTHORITY`, logged in the
 parent's seen file) and, if it is in the file anyway, printed `IGNORED` on read and logged in the child's ack file.
-Entries from anyone but the child's current parent are printed `INFO` (information only). The text check is a
-backstop; the rule itself (authority only in a launch prompt naming an approved file) is in the briefs.
+Entries from anyone but the child's current parent are printed `INFO` (information only); a replacement parent
+re-appends what is still needed (`inbox.mjs former`, Section 13.1). The text check is a keyword backstop and
+`--from`/`--as` identity is trusted, not verified (D59); the rule itself (authority only in a launch prompt naming an approved file) is in the briefs.
 
 **Managers stay reachable.** Orchestrator and coordinator turns are short: one pass (`changed`, the entries it
 calls for, `due`), then end the turn. They never run long commands and use `notify_when_idle` instead of polling.
@@ -683,9 +684,12 @@ Typical resources (the profile declares the real ones):
    missing, `status`, `state`, its status file's `updated` and its heartbeat (the one place, with the lease
    reconcile, where heartbeats are read).
 3. Update the `.parent` files if this orchestrator replaced another (and the `orchestrator_name:` and
-   `orchestrator_id:` lines of `state.md`), then read every child's current file in one pass
+   `orchestrator_id:` lines of `state.md`). After a replacement, the children read the old orchestrator's
+   unacked entries as `INFO` only: list them (`inbox.mjs former --by <you>`, read-only), review each against the
+   files and re-append under your own name whatever is still needed, `PAUSE`/`ABORT`/`REVOKE` first (D59); step 6
+   rings them. Then read every child's current file in one pass
    (`inbox.mjs changed`; the last-read stamps survive in `inbox\<orchestrator>.seen.json`). No "report your
-   state" message: the files are the report.
+   state" message: the files are the report. A replacement coordinator does the same for its own children.
 4. Apply the missing-session policy (13.2) to anything missing.
 5. Reconcile the machine lease ledger: `node C:\factory\tools\leases.mjs reconcile` with the agents listing, then
    compare the ledger's holders for this effort with the status files.
@@ -826,6 +830,16 @@ When an effort closes, its folder is archived outside git and only a summary is 
   doorbells, many in one pass; instructions go down as inbox entries written only by the `.parent`, read and acked
   by the child, surviving its stop; at most one outstanding doorbell per child, PAUSE/ABORT/REVOKE sent at once;
   entries never widen authority; managers keep turns short (Section 7.2).
+- **Communication, accepted as they are (D59):**
+  - *Resource needs ring:* a new need of kind `resource` rings the parent although `waiting_resource` is a
+    progress state.
+  - *MERGE entries:* `MERGE <branch>` only triggers a merge the integrator already holds under D; it grants nothing.
+  - *Widening check and identity:* the check on entry text is a keyword backstop; `--from`/`--as` identity is
+    trusted, not verified (the same accepted risk as D36/D45).
+  - *Replaced parent:* its entries count as `INFO` only; the replacement re-appends what is still needed
+    (`inbox.mjs former`, Section 13.1 step 3).
+  - *Doorbell race:* a busy child that had just read and was ending its turn misses a new entry until the
+    parent's next `inbox.mjs due` (every pass, and every attention doorbell from that child starts one).
 
 ## 16. Open items
 
@@ -833,9 +847,6 @@ When an effort closes, its folder is archived outside git and only a summary is 
   no heartbeat when it runs in the main checkout (the orchestrator); a session the parent forgot to register gets
   none at all. Not yet checked against a live `claude --bg` session that its hook input carries the full
   `session_id` with the printed short id as prefix (spike T1 says the short id is that prefix).
-- **Doorbell race:** a parent skips the doorbell for a busy child, which reads at its next step boundary. If the
-  child had just read and was ending its turn, the entry waits for the parent's next `inbox.mjs due` (every pass,
-  and every attention doorbell from that child starts one).
 
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.
@@ -861,7 +872,7 @@ When an effort closes, its folder is archived outside git and only a summary is 
 | Stop / remove | `claude stop <id>`, `claude rm <id>` (also removes its worktree) |
 | Continue a stopped session | `claude --bg --resume <id>` |
 | Escalate a session's model | `claude --bg --resume <id> --model opus "<launch prompt>"` (forks a copy) |
-| Inbox and doorbells | `node C:\factory\tools\inbox.mjs append <child> --from <parent> --kind <K> ...` / `changed --by <parent>` / `due --by <parent>` / `read <me> --as <me>` / `ack <me> --seq N --as <me>` |
+| Inbox and doorbells | `node C:\factory\tools\inbox.mjs append <child> --from <parent> --kind <K> ...` / `changed --by <parent>` / `due --by <parent>` / `former --by <parent>` / `read <me> --as <me>` / `ack <me> --seq N --as <me>` |
 | Status snapshot | `node C:\factory\tools\status.mjs update ...` / `show <name>` / `answer <name> <need> ...` |
 | Leases | `node C:\factory\tools\leases.mjs <request, release, revoke, reconcile or show> ...` |
 | Factory worktree / commit | `node C:\factory\tools\factory-commit.mjs ensure <repo> --name <effort>` / `lock <repo> --name <effort> --holder <session>` / `commit <repo> --name <effort> --holder <session> -m "..." --push` / `unlock ...` |

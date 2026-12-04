@@ -17,6 +17,8 @@
 // tools/status.mjs) only says "read my file". The parent keeps the last `updated` it read per child in
 // <effort>\inbox\<parent>.seen.json (its own file; survives restarts) and drops doorbells at or before it.
 // `changed` reads every child whose file moved in one pass.
+// A replacement parent lists a child's unacked entries from the former parent (`former`, read-only; the child sees
+// them as INFO) and re-appends under its own name whatever is still needed (D59).
 import path from 'node:path';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -257,6 +259,34 @@ export async function changed(effortDir, { by } = {}) {
   });
 }
 
+/**
+ * Parent side, read-only (D59): the unacked entries in each child's inbox that came from someone other than its
+ * current parent (a replaced parent's). The child reads them as INFO only, so a replacement parent reviews them
+ * and re-appends under its own name whatever is still needed (PAUSE/ABORT/REVOKE first). `child` limits it to one.
+ * Urgent kinds are listed first, then by seq. Writes nothing.
+ */
+export function former(effortDir, { by, child = null } = {}) {
+  name(by, 'parent name');
+  assertCaller(by, null, 'NOT_PARENT');
+  let kids;
+  if (child) {
+    name(child);
+    if (parentOf(effortDir, child) !== by) throw codedError('NOT_PARENT', `${child}'s parent is ${parentOf(effortDir, child)}, not ${by}: rewrite its .parent file first`);
+    kids = [child];
+  } else kids = childrenOf(effortDir, by);
+  const out = [];
+  for (const c of kids) {
+    const { acked } = readAck(effortDir, c);
+    const rank = (e) => (URGENT.includes(e.kind) ? 0 : 1);
+    const entries = readJsonl(inboxFile(effortDir, c))
+      .filter((e) => Number.isInteger(e?.seq) && e.seq > acked && e.from !== by)
+      .map((e) => ({ ...e, widening: widening(e) }))
+      .sort((a, b) => rank(a) - rank(b) || a.seq - b.seq);
+    if (entries.length) out.push({ child: c, acked, entries });
+  }
+  return out;
+}
+
 /** last entry, ack, outstanding count for a child's inbox. */
 export function inboxState(effortDir, child) {
   const last = readJsonl(inboxFile(effortDir, child)).reduce((m, e) => Math.max(m, Number.isInteger(e?.seq) ? e.seq : 0), 0);
@@ -303,6 +333,8 @@ const USAGE = `usage (effort dir: --effort-dir D, default env FACTORY_EFFORT_DIR
   inbox.mjs append <child> --from <you> --kind ANSWER|GRANT|REVOKE|REBASE|PAUSE|RESUME|ABORT|MERGE [--ref R] [--text "..."]
                    [--agents-file F]      prints RING <child>: INBOX <seq> / SEND NOW ... / no doorbell: why
   inbox.mjs due --by <you> [--agents-file F] [--resend]   children with unread entries that need a doorbell now
+  inbox.mjs former --by <you> [<child>]   read-only: your children's unacked entries from a former parent (they
+                   read as INFO); re-append what is still needed under your name, PAUSE/ABORT/REVOKE first
  parent, upward:
   inbox.mjs changed --by <you>            read every child whose status file moved since you last read it
   inbox.mjs doorbell <child> --stamp <updated> --by <you>   one doorbell: DROP if stale, else READ the current file
@@ -336,6 +368,15 @@ async function main(argv) {
       const r = await due(effortDirOf(flags), { by: str(flags.by), agents: agentsOf(flags), resend: flags.resend === true });
       if (!r.length) console.log('nothing due: every child has read its inbox');
       for (const d of r) console.log(`${d.child}: ${d.unacked} unread (last ${d.last}, acked ${d.acked}); ${d.doorbell.line}`);
+      return 0;
+    }
+    case 'former': {
+      const r = former(effortDirOf(flags), { by: str(flags.by), child: pos[0] || null });
+      if (!r.length) console.log('nothing from a former parent: no child has unacked entries from anyone but you');
+      for (const c of r) {
+        for (const e of c.entries) console.log(`FORMER ${c.child} ${fmtEntry(e)} (from ${e.from}${e.widening ? `; widens authority: ${e.widening}, never re-append` : ''})`);
+      }
+      if (r.length) console.log('re-append what is still needed with inbox.mjs append (urgent kinds first), then: inbox.mjs due --by <you> --resend');
       return 0;
     }
     case 'changed': {
