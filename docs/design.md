@@ -1,0 +1,609 @@
+# Orchestrated sessions: design (factory v1)
+
+The product-agnostic version of the orchestrated-sessions design first written for an earlier project
+(2026-12-02). [SPEC.md](../SPEC.md) wins where the two disagree. Everything product-specific is per-repo
+configuration, the **repo profile** (Section 5.4).
+
+Evidence: every mechanism this design relies on was tested in a spike. Results and log excerpts are in
+[spike-findings.md](spike-findings.md) (test ids T1-T11, U1-U2 below refer to it).
+
+---
+
+## 1. What this is
+
+Without the factory, Patrick is the carrier: he starts the spec, decomposition, main and worker sessions
+himself, and git plus Patrick carry everything between sessions.
+
+The factory moves the carrying to a long-running **orchestrator session**. Patrick says "work on this effort"
+(an issue, a phase, a list of items) in a working repo the factory has adopted. The orchestrator builds the
+dependency graph, starts a session for every item that is ready, and runs them in parallel within the machine's
+limits. Sessions report up to it. It answers what the spec, code, conventions and recorded decisions already
+settle, and asks Patrick only for genuine design decisions and the gates that stay human (merge to main,
+releases, anything external, the rules).
+
+Patrick stops being the carrier and stays the decision-maker. Every session is a real Claude Code session he
+can attach to, watch, and answer directly.
+
+The factory is applied to a working repo; it is not part of any product. Its code, templates and skills live in
+the factory repo (`C:\factory`); per-repo configuration lives in `<repo>\.factory\`; run-time state lives under
+`<FACTORY_HOME>` (Section 14).
+
+## 2. Principles
+
+1. **Real sessions, not subagents.** Every worker is a background Claude Code session (`claude --bg`) that Patrick
+   can list, attach to and read. No black boxes.
+2. **The orchestrator never does work.** It only manages. Anything that edits the repo, runs a test or build, or
+   takes more than a short tool call goes to a session. This keeps it free to answer sessions and Patrick.
+3. **Parallel by default, throttled by the machine.** Independent items run at the same time; the limit is shared
+   resources (Section 12), not one-at-a-time sequencing.
+4. **Authority is fixed at launch.** What a session may do outward is granted in its launch prompt from an
+   authority file Patrick approved. Messages can narrow authority, never widen it.
+5. **Files are the memory.** State lives in files and git, so any session, including the orchestrator, can be
+   killed and rebuilt from them.
+6. **One voice to Patrick.** Only the orchestrator notifies him. He can still answer any session directly.
+7. **Unmapped fails closed.** An action the repo profile doesn't bind is held and asked about, never guessed.
+
+## 3. Roles and hierarchy
+
+```
+Patrick
+ └─ Orchestrator            manages only: graph, leases, decisions, growth, notifications
+     ├─ Integrator          gate merges, full checks, e2e (one standing session per effort)
+     ├─ Coordinator <item>  mini orchestrator for one work item
+     │   ├─ spec session
+     │   ├─ task worker t1
+     │   └─ task worker t2
+     ├─ Coordinator <item>
+     │   └─ ...
+     └─ Utility sessions    cleanup, log summaries, one-off checks
+```
+
+| Role | Launched by | Model | Job | Done when |
+|---|---|---|---|---|
+| Orchestrator | Patrick | Opus | Owns the effort README, state, decision log, model tiering, concurrency and lease requests; runs the restart protocol on every start; runs the growth flow; the only voice to Patrick; never works | Never: Patrick stops it |
+| Coordinator | Orchestrator | Opus | One item: spec, decompose if needed, task workers, hand-off to the integrator. Keeps its own README, state and decision log. Asks the orchestrator for leases. Batches decisions. Never works | Every task is `ready_for_integration` and handed off |
+| Spec session | Coordinator | Opus | Follows the factory's `write-spec` skill, sending its open decisions to the coordinator as **one batch** instead of asking a person. Writes `specs/<item>/spec.md` on the item's branch | Spec is Ready and pushed |
+| Task worker | Coordinator | Opus (Sonnet for mechanical tasks) | Plans its own task by `write-plan` if it has no plan, then builds it by `worker-session`. End checks on the files its plan names | End checks green, branch pushed, `ready_for_integration` |
+| Integrator | Orchestrator | Sonnet, resumed on Opus for conflicts | One standing session per effort. Merges one branch at a time into the gate (being the only merger is the lock). Runs the profile's full and `heavy` checks, closes issues, keeps the repo's baselines and ratchets (category I). Hands cleanup lists to utility sessions. Reports how long each heavy or e2e request waited | Never during an effort |
+| Utility | Orchestrator | Haiku | One job scoped by a list (cleanup, log summary, check) | Its list is done; anything off the list is `ESCALATE` |
+
+Coordinators are the "mini orchestrator" pattern: same rules one level down. Messages go up one level at a time
+(worker to coordinator, coordinator to orchestrator), so the orchestrator never hears from task workers directly.
+For trivially small items the orchestrator may skip the coordinator and spec session and parent one task worker
+itself; the effort README says so.
+
+## 4. Model tiers and escalation
+
+Each session is started with `--model` and `--effort`.
+
+| Model | Work | Why |
+|---|---|---|
+| Opus | spec, decompose, plan, build, code review, merge conflicts, coordinators, orchestrator | judgment; mistakes are expensive |
+| Sonnet | running suites or e2e and sorting failures against the repo's known-flake list, conflict-free merges, state and doc upkeep | procedural, clear pass/fail signals |
+| Haiku | worktree and branch cleanup, log summaries, "is X still true" checks | mechanical, easy to undo |
+
+**Escalation:** a downgraded session that meets anything its brief didn't predict (a real test failure, a
+conflict, an ambiguity) stops and reports `ESCALATE` instead of pushing through. The orchestrator stops it and
+resumes it as a copy on a stronger model:
+
+```
+claude --bg --resume <id> --model opus "<launch prompt>"
+```
+
+The spike showed this forks the conversation with full context onto the new model under a new id (T7). The
+orchestrator records the new id and removes the old session with `claude rm` once the copy no longer needs the
+worktree (`claude rm` also removes the session's worktree, which the copy is still working in).
+
+## 5. Authority
+
+### 5.1 Principles
+
+- **Launch prompts carry authority; messages do not.** In the spike, a worker refused destructive actions asked by
+  message (T8), ran a force-push granted in its launch prompt, and declined the same grant when it arrived by
+  message mid-session, noticing on its own that the authority file had changed after it started (launch-prompt
+  test). Routine actions within an existing grant worked however they were requested (U1).
+- **Authority comes from a file Patrick approves**, once per effort. It is rendered from the repo's current
+  profile plus Patrick's per-effort grants (`tools/profile.mjs renderAuthority`). Each launch prompt names the file
+  and the categories that session holds.
+- **Authority files are immutable per version** (`authority-v1.md`, `authority-v2.md`). A change is a new version,
+  never an edit. `versions.json` beside them holds each version's hash, so an edited file is detected.
+- **More authority means a new launch prompt, not a message**: resume the session as a copy with the new grant, or
+  Patrick attaches and approves directly.
+- **Anything not granted goes to Patrick**, through the orchestrator or by direct attach.
+
+### 5.2 Base categories
+
+The base categories are fixed and generic; the full text is [categories/base.md](../categories/base.md).
+
+| # | Category | Authority | Roles (typical grant) |
+|---|---|---|---|
+| A | Local work in own worktree | Launch prompt | all working roles |
+| B | Push own branch (no force) | Launch prompt | coordinators, workers |
+| C | Routine forge writes (PRs into non-main, comments, `State:` notes) | Launch prompt | coordinators, integrator |
+| D | Merge into non-main when green | Launch prompt | integrator only |
+| E | Shared local test resources under a lease | Launch prompt, while the lease is held | lease holder |
+| F | Rewrite own unshared branch | Launch prompt. Plain `--force` or any shared branch goes to Patrick | workers, coordinators |
+| G | Cleanup from a list | Launch prompt, only what's listed | utility |
+| H | Issue lifecycle: close on merge | Launch prompt | integrator |
+| | Issue lifecycle: file a new issue, edit an issue body | **Patrick.** Sessions draft follow-ups into their status file; the orchestrator batches them for him | |
+| I | Baselines and ratchets | Launch prompt, in the direction the repo allows; anything else as the profile binds it | integrator |
+| J | Promote to staging | **Patrick** unless an authority file grants it (see Section 16) | |
+| K | Main, production, releases, prod data, env vars, secrets | **Patrick, always** | |
+| L | Anything external | **Patrick, always** | |
+| M | The rules (CLAUDE.md, settings, skills, profiles, authority files, the factory itself) | **Patrick, always** | |
+| N | Write test data to staging | Launch prompt, **granted per effort** in the authority file | named sessions |
+
+**K, L and M are Patrick-only, always.** No profile or authority file can grant them to a session;
+`tools/profile.mjs` and `tools/status.mjs` reject any such grant. The base categories are never edited by
+tuning; a change to the list is a new factory version.
+
+### 5.3 Patrick-only gates and holds
+
+When a session reaches a category it doesn't hold, or an action the profile doesn't map, it writes the request
+under `needs` in its status file, sets state `held_for_patrick`, reports up, and **ends its turn with the
+question**. It never waits inside a tool for a human (no AskUserQuestion): a session waiting in a tool receives no
+messages at all, so its parent's PAUSE, REVOKE or ABORT would queue silently, and those queued messages are lost if
+it is stopped (U2). A session that holds by ending its turn stays reachable and keeps a parent's message separate
+from Patrick's answer. Then:
+
+- **Hold in place** (idle, context intact) when the answer is likely the same day.
+- **Stop with a handoff** (status file complete, session stopped, concurrency slot freed) when it will wait
+  overnight. It is resumed when Patrick answers.
+
+### 5.4 The repo profile
+
+Each working repo has a profile: `<repo>\.factory\profile-vN.yaml`, versioned (`profile-v1.yaml`,
+`profile-v2.yaml`, ...), never edited; the current one is the highest N. It holds:
+
+- **bindings:** concrete actions in this repo (verb + target) → a base category, with scope, and the lease a
+  binding needs, if any. Example: `deploy staging-app` → J, scope: that app only.
+- **resources:** shared things that need leases (test databases, ports, containers, staging), with kind
+  (`exclusive`, or `counted` with slots) and an optional maximum hold.
+- **patrick_only:** concrete K, L and M actions for this repo, listed so sessions recognise them.
+- **checks:** the repo's test, build and e2e commands, and which ones are `heavy` (need a `heavy` slot).
+- **denied** (optional): actions Patrick refused for sessions.
+
+Anything not bound is **unmapped** and fails closed: `classify` returns `hold`, and the session holds (Section
+5.5). Profiles change only through Patrick (category M): the tuning skill writes a new version from his answers,
+and growth writes one from his recorded answers. An authority file for an effort is rendered from the current
+profile plus Patrick's per-effort grants, and is immutable per version.
+
+The base text itself names the generic git and forge actions of A-D and F-I (edit and commit in the own worktree,
+push the own branch, routine forge writes, a gate merge when green, cleanup from a list, close on merge); the
+profile binds what is specific to the repo: its resources, deploys, external hosts, check commands, and its K, L
+and M targets. (Confirmation of this reading is an open item, Section 16.)
+
+A repo is adopted with `node C:\factory\tools\adopt.mjs <repo>`, which runs the `tune-categories` skill
+(Section 5.6).
+
+### 5.5 Growth: event-triggered, asked until clear, never re-asked
+
+- A session meeting an unmapped action writes a need of kind `unmapped_action` with an action **signature**
+  (verb + target, normalised: lowercase, trimmed, whitespace collapsed), what it was trying to do, and a proposed
+  category. It sets `held_for_patrick` and ends its turn (Section 5.3).
+- The orchestrator first looks the signature up in the repo's decisions file (`tools/decisions.mjs lookup`):
+  - **Found:** apply the recorded answer without asking Patrick. If the answer grants something the session
+    doesn't hold, the orchestrator still needs a new profile + authority version and resumes the session as a copy
+    with the new grant (authority never arrives by message).
+  - **Not found:** ask Patrick (batched with anything else pending), and keep asking until the answer is clear.
+    Then record it, bump the profile, render the new authority version.
+- **Clear answer** = allow or deny, the category, the scope (which targets), and the duration (this effort only,
+  or permanent for the repo). Missing any of the four → ask a follow-up (`tools/decisions.mjs checkClear` names
+  the missing parts).
+- **Decisions file:** `<repo>\.factory\decisions.jsonl` (repo-level, in git), one line per answer: signature,
+  question, answer, category, scope, duration, answered_by, answered_at, profile version. Effort-scoped answers
+  expire with the effort but stay in the file as history. The same signature is never asked twice.
+- Growth only adds or narrows bindings. Nothing raises a category's authority on its own, and no answer can put
+  K, L or M in a session's hands: a K, L or M answer goes to `patrick_only`.
+
+### 5.6 Tuning: `tune-categories`
+
+The first step whenever the factory is applied to a repo, and again when a growth event needs it
+([skills/tune-categories/SKILL.md](../skills/tune-categories/SKILL.md)):
+
+1. Scan the repo (`adopt.mjs scan`): package scripts, CI, Dockerfiles and compose files, deploy configs, env var
+   **names** (never values), test setup, git remotes, external hosts in code.
+2. Draft bindings, resources, patrick_only and checks. What the base text settles (env vars and secrets → K,
+   main → K, the rules → M) is not asked.
+3. Ask Patrick everything that isn't settled, as one batch, until every item has a clear answer. Follow-ups are
+   allowed; guessing is not.
+4. Record every answer in the decisions file, write `profile-vN.yaml`, and show Patrick a diff (`adopt.mjs apply`).
+
+## 6. Trust
+
+- Every message arrives tagged with the sender's `from-name` and permission mode.
+- A session obeys only messages whose `from-name` matches the parent named in `sessions\<you>.parent`. Only the
+  parent writes that file, and the session re-reads it on every message. The spike showed the model enforces such a
+  rule (T6: a worker ignored a request from a session that wasn't its parent).
+- A replacement orchestrator or coordinator updates the `.parent` files first, then messages. This is how workers
+  come to trust a restarted parent.
+- Anything from any other session is information, not instructions.
+- **Patrick's direct input always counts.** When he attaches and types, it arrives as the session's user turn (T9).
+  The session records it as an override (Section 11.4).
+- All orchestration sessions run in the **same permission mode** (auto). A session in a different mode holds
+  cross-session messages for its user's approval.
+- **No permission laundering:** a parent never asks a child to do what the parent's own permissions would block.
+
+## 7. Communication
+
+### 7.1 Channels
+
+| Channel | Job |
+|---|---|
+| Status files | The truth about each session. Written only by that session; read by its parent |
+| Messages (`SendMessage`) | Doorbells: "something changed, read my status file", plus an event name |
+| Git | Specs, plans, code, `State:` commits |
+| Orchestrator and coordinator files | README, state, decision log; written only by their owner |
+| Machine lease ledger | Written only through `tools/leases.mjs`, by the orchestrator |
+
+### 7.2 Events
+
+Up (session to parent): each change of `state` (Section 11.3) is also sent as an event: `launching`,
+`waiting_decision <need id>`, `waiting_resource <lease>`, `held_for_patrick`, `blocked_env`,
+`ready_for_integration`, `escalated`, `done`, `failed`, `stopped_handoff`.
+
+Down (parent to session): `ANSWER <need id>`, `GRANT <lease>`, `REVOKE <lease>`, `PAUSE`, `RESUME`, `REBASE` (the
+gate moved), `ABORT`.
+
+### 7.3 Delivery behaviour (measured in the spike)
+
+- An idle session wakes on a message within about 2 seconds (T5).
+- A busy session receives it right after its current tool call returns (T4). The wait is whatever is left of that
+  call, so **long commands run as background commands with a watcher**, which keeps urgent `PAUSE` or `ABORT`
+  messages from waiting 25 minutes behind a long suite.
+- `SendMessage` with `notify_when_idle: true` gives the sender one notice when the receiver next goes idle. The
+  orchestrator uses this instead of polling.
+- Three hops took about 35 seconds end to end (T6), almost all of it each session taking a short turn to act.
+- A session waiting inside a tool for a human (`status: waiting`, `state: blocked` in `claude agents --json`)
+  receives nothing until the tool returns. The orchestrator treats such a session as unreachable and escalates
+  (U2).
+- **Messages queued for a session are lost when it stops.** After any resume or relaunch, the parent re-sends
+  whatever is still outstanding. Nothing important may live only in an undelivered message.
+- A message is enough to trigger an action the session already holds from launch, including a gate merge, and is
+  declined for one it doesn't hold (U1).
+
+## 8. Decisions and escalation
+
+- **Decide what is settled.** If the spec, code, conventions or the repo's decisions file settle it, the session
+  decides, and logs the decision with its reasoning.
+- **Escalate what reaches past the work item:** shared interfaces, schema or migrations, files another item owns,
+  a change to conventions, anything the plan leaves open.
+- **The orchestrator** answers what is settled at its level, and escalates genuine design decisions (taste, an
+  unsettled trade-off, something hard to undo), every Patrick-only category and every unmapped action without a
+  recorded answer to Patrick.
+- **Batch, don't drip.** Spec sessions collect their open decisions into one escalation. Patrick gets one ping per
+  spec, not five; the orchestrator batches growth questions with anything else pending.
+- **Patrick can answer either way:** through the orchestrator, or by attaching to the asking session. Both are
+  recorded the same way (Section 11.4).
+
+## 9. Launch briefs
+
+### 9.1 The launch prompt
+
+The grant goes inline in the launch prompt (it must arrive as the session's user turn), with no quotes so shells
+can't break it. Everything else lives in the brief file:
+
+```
+You are task worker item-12-t2 for effort phase-3 on repo my-app, parent session item-12-coord. The approved
+authority file C:\factory-home\efforts\my-app\phase-3\authority-v3.md grants you categories A, B, E. Read your
+brief at C:\factory-home\efforts\my-app\phase-3\briefs\item-12-t2.md and follow it.
+```
+
+Started as:
+
+```
+claude --bg --name item-12-t2 --worktree item-12-t2 --model opus --effort high --add-dir <effort dir> --permission-mode auto "<launch prompt>"
+```
+
+`--add-dir` gives the session the effort folder (status files, briefs) outside its worktree. It takes several
+values, so another flag must follow it before the prompt, or the prompt is read as a directory.
+
+### 9.2 Shared core (in every brief)
+
+1. **Identity:** role, session name, effort, repo, parent, work item, worktree, model.
+2. **Authority:** the granted categories, quoted from the authority file; messages narrow, never widen; anything
+   outside the grant is written under `needs` and held.
+3. **Trust:** the `.parent` rule (Section 6); Patrick's direct input counts and is logged as an override.
+4. **Status file:** use the helper (Section 11) at every step boundary and state change.
+5. **Reporting:** events to the parent only; details in the status file.
+6. **Long commands:** anything over about 2 minutes runs in the background with a watcher. Never wait inside a
+   tool for a human (never AskUserQuestion): to ask Patrick, write the need and end the turn (Section 5.3).
+7. **Unmapped actions:** an outward action the profile doesn't bind is written as a need of kind
+   `unmapped_action` with its normalised signature and a proposed category; set `held_for_patrick`, end the turn.
+8. **Decisions:** the rule in Section 8; on a downgraded model, `ESCALATE` on anything unpredicted.
+9. **Repo rules:** the working repo's CLAUDE.md applies, including its check runner and guardrails.
+10. **When done:** set the final state, send the event, stay idle. Never exit; the parent stops you.
+
+### 9.3 Role sections
+
+Each brief adds its role's job and done-condition from Section 3. Highlights:
+
+- **Orchestrator:** the restart protocol (Section 13.1), the growth flow (Section 5.5), lease reconcile, model
+  tiering and concurrency.
+- **Coordinator:** the item's phases in order; when to decompose; launching spec and task sessions with
+  `--worktree` passed explicitly (sessions otherwise start in the main checkout); requesting leases for its workers.
+- **Spec session:** follow the factory's `write-spec` skill; open decisions go to the coordinator as one batch.
+- **Task worker:** plan by `write-plan` if needed, build by `worker-session`, end checks; request its private
+  resources at launch (Section 12).
+- **Integrator:** merge order, checks, e2e, issue closing, baselines, cleanup hand-off, wait reporting.
+- **Utility:** the list, and nothing else.
+
+### 9.4 Where briefs live
+
+Templates are versioned in the factory repo under `C:\factory\briefs\` and reviewed like the skills:
+`core.md` (the shared core) and one file per role. A role template pulls the core in with `{{core}}`; every
+other `{{name}}` is a placeholder. The orchestrator fills in a copy per session in the effort folder
+(`briefs\<session>.md`, Section 14). Placeholders:
+
+| Placeholder | Value |
+|---|---|
+| `{{core}}` | the text of `briefs/core.md` (rendered first) |
+| `{{role}}`, `{{session_name}}`, `{{parent}}`, `{{model}}` | identity |
+| `{{effort}}`, `{{repo}}`, `{{repo_dir}}`, `{{work_item}}`, `{{worktree}}`, `{{branch}}` | the work |
+| `{{gate_branch}}`, `{{main_branch}}` | the repo's gate and main branch names |
+| `{{effort_dir}}`, `{{status_dir}}`, `{{factory_home}}` | state locations |
+| `{{factory_dir}}`, `{{factory_url}}` | the factory repo as a path and as a `file:///` URL (for `import()`) |
+| `{{authority_file}}`, `{{categories}}`, `{{authority_quote}}` | the authority file, the granted letters, and the lines quoted from it |
+| `{{profile_file}}`, `{{decisions_file}}` | the current repo profile and `<repo>\.factory\decisions.jsonl` |
+| `{{role_section}}` | free text the parent adds for this one session (the item, the list, merge order) |
+
+## 10. Orchestrator files
+
+| File | Holds |
+|---|---|
+| `README.md` | The effort's goal, scope, the items, the orchestrator's rules, and its restart protocol |
+| `state.md` | The dependency graph, every session (name, id, role, parent, state), holds, and the time it was last reconciled. Starts with `orchestrator_name:` and `orchestrator_id:` lines that the watchdog reads |
+| `decisions.jsonl` | Every decision the orchestrator made or relayed in this effort, with reasoning and who answered |
+| `authority-vN.md` + `versions.json` | The approved authority files, one per version, with their hashes |
+
+Coordinators keep the same set (minus authority) under `issues\<item>\`. The lease ledger is machine-wide
+(Section 12), not per effort. Answers to growth and tuning questions go to the repo's
+`.factory\decisions.jsonl`, not the effort's decision log.
+
+## 11. Status files
+
+### 11.1 Three files per session
+
+| File | Written by | Holds |
+|---|---|---|
+| `status\<name>.json` | the model, via the helper | the current snapshot |
+| `status\<name>.heartbeat.json` | a hook (`tools/heartbeat.mjs`), after every tool call | `updated`, `last_tool`, `turn_started` |
+| `status\<name>.log.jsonl` | the helper, one line per change | history: state changes, answered needs, overrides, forge writes |
+
+All three are written only by that session. Splitting the hook's heartbeat from the model's snapshot means they
+never overwrite each other.
+
+**Liveness comes from `claude agents --json`, not the heartbeat.** The spike showed hooks fire only between tool
+calls, so a single 25-minute command leaves a 25-minute gap (T3). `claude agents --json` shows `status`
+(`busy`/`idle`) and `state` (`working`/`blocked`/`done`) accurately mid-command. The heartbeat records what the
+session last did; the snapshot records progress and needs.
+
+### 11.2 The helper
+
+```
+node C:\factory\tools\status.mjs update --name item-12-t2 --dir <effort>\status --state building --next "Step 5: wire the entry"
+node C:\factory\tools\status.mjs show item-12-t2 --dir <effort>\status
+node C:\factory\tools\status.mjs answer item-12-t2 n3 --answer "directory_listing" --by item-12-coord
+```
+
+It validates against the schema, stamps the time, writes atomically (temp file, then rename), and appends the log
+line. `show` prints a readable view for Patrick. Changes the flags don't cover (needs, leases, forge writes, live
+target) go through the module's `updateStatus(dir, name, patch)`.
+
+### 11.3 The snapshot
+
+```json
+{
+  "schema": 1,
+  "session": { "name": "item-12-t2", "id": "c72e93c0", "host": "DEV-PC", "role": "task_worker",
+               "parent": "item-12-coord", "model": "opus", "effort": "high" },
+  "work": { "effort": "phase-3", "item": "item-12 task t2", "worktree": "C:\\src\\my-app\\.claude\\worktrees\\item-12-t2",
+            "branch": "item-12-t2", "plan": "specs/item-12/tasks/02-listing.plan.md" },
+  "authority": { "file": "C:\\factory-home\\efforts\\my-app\\phase-3\\authority-v3.md", "categories": ["A","B","E"] },
+  "state": "waiting_decision",
+  "updated": "2026-12-03T14:20:05Z",
+  "last_action": "Step 4 done: added the listing read with tests (12 passing)",
+  "next_step": "Step 5: wire the listing into the registry",
+  "needs": [
+    { "id": "n3", "kind": "decision", "question": "Registry entry name: listing or directory_listing?",
+      "options": ["listing", "directory_listing"], "recommendation": "directory_listing",
+      "why_escalated": "Name is public; reaches past this task",
+      "asked_at": "2026-12-03T14:19:50Z", "routed_to": "item-12-coord" },
+    { "id": "n4", "kind": "unmapped_action", "question": "May I run scripts/seed.mjs against the local test db?",
+      "signature": "run scripts/seed.mjs", "proposed_category": "E",
+      "trying_to": "seed fixture rows for the listing tests", "asked_at": "2026-12-03T14:20:01Z",
+      "routed_to": "item-12-coord" }
+  ],
+  "leases": [ { "resource": "test-db:my_app_item_12_t2", "granted_at": "2026-12-03T13:02:00Z" } ],
+  "gh_writes": [
+    { "at": "2026-12-03T13:40:11Z", "kind": "push", "target": "origin/item-12-t2", "ref": "a1b2c3d", "category": "B" }
+  ],
+  "live_target": { "kind": "local_test_db", "database": "my_app_item_12_t2", "api_url": null, "web_url": null,
+                   "lease": "test-db:my_app_item_12_t2" }
+}
+```
+
+**`state` values:** `launching`, `planning`, `building`, `checking`, `waiting_resource`, `waiting_decision`,
+`held_for_patrick`, `blocked_env`, `ready_for_integration`, `escalated`, `done`, `failed`, `stopped_handoff`. The
+event list is the same set. `authority.categories` can never contain K, L or M; the helper rejects it.
+
+### 11.4 Needs, overrides and forge writes
+
+- **Needs:** `kind` is `decision`, `resource`, `patrick_gate`, `env` or `unmapped_action` (which also carries
+  `signature` and `proposed_category`). When answered, a need moves from the snapshot to the log with `answer`,
+  `answered_by` (the parent's name, or `patrick-direct` for an attach) and `answered_at`. This makes override
+  logging automatic.
+- **`gh_writes`** is cumulative for the session's life: the audit trail, the duplicate check on restart, and the
+  cleanup list when an item merges.
+
+### 11.5 `live_target`
+
+The environment where the session's tests run and write data. `kind` is `local_test_db`, `local_stack` (dev
+server and ports, e.g. e2e) or `staging`; `null` for sessions that run no data-writing tests. Every live target is
+backed by a lease. Production is never a live target (category K). Staging needs category N.
+
+## 12. Shared resources and leases
+
+### 12.1 The bottleneck is the machine
+
+What runs out first is usually CPU, memory and disk, not the repo: several full suites or builds at once slow every
+session down. Fixed ports and single shared containers are the other limit. The repo profile declares the shared
+things (`resources`) and marks the heavy checks; the lease ledger enforces them.
+
+### 12.2 One ledger per machine
+
+The ledger is **machine-wide**: `<FACTORY_HOME>\machine\leases.json` (log: `leases.log.jsonl`), used by every
+effort and every repo on the machine, so two efforts can't both take the `heavy` slots. It is changed only through
+`tools/leases.mjs` (request, release, revoke, reconcile, show), which takes a lock file and writes atomically.
+The first declaration of a resource fixes its kind and slots; a conflicting declaration is refused.
+
+Typical resources (the profile declares the real ones):
+
+| Lease | Kind | Held by | Notes |
+|---|---|---|---|
+| `heavy` | **Counted, 2 slots to start** | any session running a check the profile marks `heavy` | Held for the length of the run. The real throttle |
+| `test-db:<name>` | Exclusive, one per session | the session that created it | A private database per session, so full runs in different sessions don't share state. Dropped by cleanup |
+| `e2e-stack` | Exclusive | normally the integrator | Fixed ports and dev-server caches; also takes a `heavy` slot. Reassess configurable ports if e2e requests queue |
+| `<container>-admin` | Exclusive, drains everyone | utility | Restarting a shared container; every holder of a lease on it pauses |
+| `staging` | Exclusive | category N holders | One session writing to staging at a time |
+| `gate-merge` | Exclusive, permanent | the integrator | Implied by the role; listed so the ledger is complete |
+
+### 12.3 Rules
+
+- Requests go up the chain; grants come back down. The holder records them in `leases` and `live_target`.
+- No fixed expiry while the holder is alive and not `blocked` for more than about 15 minutes. Maximum holds:
+  `heavy` 60 minutes, `e2e-stack` 90 minutes (or the profile's `max_hold_minutes`); past that the orchestrator asks
+  the holder, it doesn't revoke (`reconcile` lists them as overdue).
+- A stale lease (holder gone or blocked) is revoked with `REVOKE`, logged, and cleaned up by a utility session
+  (ports freed, containers stopped) before anyone else gets it.
+- Order: the integrator first, then work on the longest dependency chain, then oldest request first.
+- The ledger must agree with every session's `leases` and `live_target`. A mismatch is investigated, never
+  silently fixed.
+
+## 13. Restart and recovery
+
+### 13.1 Orchestrator restart protocol (runs on every start)
+
+1. Read `state.md` and note when it was last reconciled.
+2. Run `claude agents --json --all` and `ListAgents`; match every session in `state.md` by name. Record live or
+   missing, `status`, `state`, and its status file's `updated`.
+3. Update the `.parent` files if this orchestrator replaced another (and the `orchestrator_name:` and
+   `orchestrator_id:` lines of `state.md`), then message each live session: "Orchestrator restarted: reply with
+   your current state in one line", with `notify_when_idle`.
+4. Apply the missing-session policy (13.2) to anything missing.
+5. Reconcile the machine lease ledger: `node C:\factory\tools\leases.mjs reconcile` with the agents listing, then
+   compare the ledger's holders for this effort with the status files.
+6. Re-send anything still outstanding (answers, grants) to sessions that were resumed or relaunched.
+7. Write a restart report and update `state.md`.
+
+The spike ran this twice, including after killing the orchestrator and a worker; the fresh orchestrator rebuilt the
+picture from files in under a minute and caught the missing worker (T10).
+
+### 13.2 Missing sessions
+
+| Situation | Action |
+|---|---|
+| Stopped, last state `done` or `ready_for_integration` | Mark finished; cleanup handles the rest |
+| Stopped mid-work, worktree intact | **Resume the same session** (`claude --bg --resume <id>`, no flags, keeps the id) with: "You were interrupted. Re-read your status file and log, check your worktree and the remote against `gh_writes`, then carry on." |
+| Resume fails | **Relaunch** with the same name and role brief plus a handoff from its status file, log and worktree |
+| Third unexpected stop within an hour, or a worktree or live target in a state the status file doesn't explain | **Escalate to Patrick**; no retry |
+
+Applies to all of them:
+
+- A missing session's leases are revoked and cleaned up before anything resumes; the resumed session asks again.
+- Before repeating anything outward-facing, the session checks the remote against `gh_writes`, so nothing is
+  pushed, commented on or merged twice.
+- Names never change, so `.parent` files stay valid. If a coordinator is missing, its workers continue settled
+  work and hold at their next decision.
+- If the orchestrator is missing, messages to it fail as "not listed". Sessions record that, continue settled work,
+  and hold at decisions until it returns.
+
+### 13.3 Watchdog
+
+A Windows scheduled task (`tools/watchdog.ps1`) checks every 10 minutes that the orchestrator named in the effort's
+`state.md` is alive (`claude agents --json --all`). If not, it restarts it **once** (`claude --bg --resume
+<orchestrator id>`); if that fails, or the orchestrator dies again, it notifies Patrick with a Windows
+notification. The script never registers itself; it carries a commented `Register-ScheduledTask` example.
+
+## 14. File layout
+
+```
+<FACTORY_HOME>\                              (env var, default C:\factory-home; outside any git repo)
+  machine\leases.json, leases.log.jsonl, leases.lock      the machine-wide lease ledger
+  efforts\<repo>\<effort>\
+    README.md
+    state.md
+    decisions.jsonl
+    authority-v1.md, authority-v2.md, ..., versions.json
+    briefs\<session>.md                      rendered from the factory's templates
+    sessions\<session>.parent                written only by that session's parent
+    status\<session>.json
+    status\<session>.heartbeat.json
+    status\<session>.log.jsonl
+    issues\<item>\README.md, state.md, decisions.jsonl    coordinator files (and the item's text if it has no forge issue)
+
+<repo>\.factory\                             (in the working repo's git; category M)
+  profile-v1.yaml, profile-v2.yaml, ...      the repo profile, one file per version
+  versions.json                              hashes of every version
+  decisions.jsonl                            Patrick's answers to tuning and growth questions
+
+C:\factory\                                  (the factory repo, in git, reviewed)
+  categories\base.md                         the base categories
+  briefs\*.md                                brief templates per role
+  skills\*\SKILL.md                          tune-categories and the orchestrated-mode pipeline skills
+  tools\status.mjs, heartbeat.mjs, leases.mjs, decisions.mjs, profile.mjs, adopt.mjs, watchdog.ps1, dry-run.mjs
+  schemas\                                   JSON Schemas
+```
+
+When an effort closes, its folder is archived outside git and only a summary is committed to the working repo.
+
+## 15. What adopting a repo changes
+
+**In the repo (Patrick, category M)**
+- `.factory\` with the first profile version and the decisions file, from `tools/adopt.mjs` and the tuning skill.
+- The working repo's CLAUDE.md, if it has rules such as "sessions never talk to each other" or "never start a
+  pipeline skill yourself": an exception for orchestrated sessions.
+- The heartbeat hook (`tools/heartbeat.mjs`) in the repo's `.claude/settings.json`, if Patrick wants heartbeats.
+
+**Setup**
+- Folders sessions launch in must be trusted once: run `claude` there and accept the prompt (T1). Worktrees inherit
+  their repo's trust.
+- Remote Control on for the orchestrator, so escalations reach Patrick's phone (not yet proven, Section 16).
+- The watchdog scheduled task, registered by Patrick per effort.
+
+## 16. Open items
+
+- **Category J (promote to staging):** Patrick by default, as in the original design. SPEC lets a profile bind a
+  deploy to J; whether an authority file may grant J to a session per effort is Patrick's call.
+- **Category N (staging writes):** proposed as granted per effort; Patrick to confirm.
+- **Base-text actions vs bindings:** whether the generic actions the base text names (push own branch, gate merge,
+  routine forge writes) need explicit profile bindings, or count as mapped by the base text (Section 5.4).
+- **Who writes new profile and authority versions in growth:** SPEC's growth flow has the orchestrator bump the
+  profile and render the authority from Patrick's recorded answer; profiles and authority files are category M.
+- **Committing `.factory\` changes:** they live in the working repo's git; committing them to main is K.
+- **Phone notifications:** a background session's push produced no visible notification with Remote Control off
+  (T11). Re-test with `--remote-control` before relying on it.
+- **Watchdog notifications:** the watchdog shows a Windows notification on the desktop; a phone channel needs
+  Remote Control.
+- **Not yet tested:** cost and machine load with many sessions at once. Measure on a first small real effort (two
+  or three items).
+- **Enforcing "no AskUserQuestion":** the briefs forbid it; orchestrated sessions could also be launched with
+  `--disallowed-tools AskUserQuestion` so it can't happen by accident.
+
+## Appendix: commands
+
+| Purpose | Command |
+|---|---|
+| Adopt a repo | `node C:\factory\tools\adopt.mjs <repo>`, then the `tune-categories` skill |
+| Start a session | `claude --bg --name <n> --worktree <w> --model <m> --effort <e> --add-dir <effort dir> --permission-mode auto "<launch prompt>"` |
+| List sessions (scripts) | `claude agents --json` (add `--all` for stopped ones) |
+| Watch or answer one | `claude attach <name>`; **←** back to the agent view, **Ctrl+Z** back to the shell; the session keeps running |
+| Recent output | `claude logs <name>` |
+| Stop / remove | `claude stop <id>`, `claude rm <id>` (also removes its worktree) |
+| Continue a stopped session | `claude --bg --resume <id>` |
+| Escalate a session's model | `claude --bg --resume <id> --model opus "<launch prompt>"` (forks a copy) |
+| Status snapshot | `node C:\factory\tools\status.mjs update ...` / `show <name>` / `answer <name> <need> ...` |
+| Leases | `node C:\factory\tools\leases.mjs <request, release, revoke, reconcile or show> ...` |
+
+Notes from the spike: `--session-id` is ignored with `--bg`, so sessions are addressed by `--name` and the printed
+id is recorded; prompts with quotes break in PowerShell, so briefs live in files.
