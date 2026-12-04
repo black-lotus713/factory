@@ -118,13 +118,19 @@ worktree (`claude rm` also removes the session's worktree, which the copy is sti
 - **Approval is recorded in the file.** A new or changed authority is first a draft (`authority-vN.draft.md`:
   not a version, not hashed, replaceable). Only `start-effort.mjs --approve`, which the orchestrate skill passes
   after Patrick's go, turns exactly that draft into `authority-vN.md` with `approved_by` and `approved_at` in the
-  json block; growth versions are written approved from his recorded answer (`render-authority ... --approved-by
-  patrick`, D25). The launch refuses without an approved file; an older file without approval needs a new version.
+  json block. `approved_by` is only ever `patrick` or `patrick-direct` (D53). `--approve` needs the grants again
+  and refuses unless they render exactly the draft (D55). Growth versions are written approved from his recorded
+  answer (`render-authority ... --approved-by patrick --decision sha256:<line hash>`, D25/D54): the version names
+  the decisions.jsonl line in `approved_decision`, and the tool refuses unless that line is his (answered_by
+  patrick or patrick-direct), an allow that the current profile binds, and the new grants are the current approved
+  version's plus only that category. The launch refuses without an approved file; an older file without approval
+  needs a new version.
 - **The orchestrator's factory-commit right is stated in the file.** Its json block carries
   `"factory_commit": ["orchestrator"]`: the orchestrator, and no other role or session, may commit and push the
   effort's `factory/<effort>` branch, only through `tools/factory-commit.mjs` (Section 5.7). It is not a category
   and implies none. `validateAuthority` rejects any other value; `factory-commit.mjs` refuses a commit on
-  `factory/<effort>` whose authority file lacks it.
+  `factory/<effort>` whose newest authority version lacks it or is not approved (an unapproved file grants
+  nothing, this right included; D53).
 - **The integrator's factory-branch merge right is stated too.** The json block carries `"factory_merge":
   {"integrator": {"branches": ["factory/*"], "except": ["factory/install"], "paths": [".factory/"]}}`: the
   integrator may merge a `factory/*` branch into the gate (D) only if it changes nothing but `.factory/`, and
@@ -317,8 +323,9 @@ and skills still run from the factory (nothing vendored).
   folder, factory worktree, authority (K, L, M refused; the orchestrator holds none; reused when the grants are
   unchanged and approved, else a draft of the next version), orchestrator brief, `.parent`, `state.md`, trust
   check (fails closed) and `claude --bg` from the main checkout. `--print` does everything except the launch and
-  prints the command and the draft; `--approve` (after Patrick's go) makes the draft the approved version, and the
-  launch refuses without one. It warns when the repo's installed launcher differs from this factory's rendering
+  prints the command and the draft; `--approve` (after Patrick's go, with the same grants, which must render exactly
+  that draft) makes the draft the approved version, and the launch refuses without one. After the launch it
+  registers the orchestrator for the heartbeat hook (Section 11.1). It warns when the repo's installed launcher differs from this factory's rendering
   (diff shown) and alerts when the gate holds `factory/install` commits. The dry run reuses its pieces.
 - `tools/install.mjs` holds the exclusive lease `factory-install:<repo>` (with its pid) for its whole run, so two
   installs of one repo never interleave; busy => `LEASE_BUSY`, nothing written.
@@ -542,6 +549,17 @@ calls, so a single 25-minute command leaves a 25-minute gap (T3). `claude agents
 session last did; the snapshot records progress and needs. The heartbeat never sends a message and is never a
 trigger: parents read it only in the restart protocol and the lease reconcile.
 
+**How the hook knows its session (D57).** A `claude --bg` session gets no environment from its launcher, so the
+hook can't rely on `FACTORY_SESSION`/`FACTORY_STATUS_DIR`. Every launcher (start-effort, the dry run, and parents
+per their briefs) runs `tools/heartbeat.mjs register` right after `claude --bg`: session name, the effort's status
+dir, the printed short id and, for a session launched with `--worktree`, its worktree
+(`<repo>\.claude\worktrees\<name>`), into `<FACTORY_HOME>\machine\heartbeat-sessions.json` (one entry per status dir
+and name, under a lock; a new id after a resume-as-copy is registered again). The hook reads its input's
+`session_id` and `cwd` and picks: the entry whose id the `session_id` starts with; else the entry whose worktree
+holds `cwd` (longest wins); else the environment (manual runs); else it writes nothing. The orchestrator runs in
+the main checkout, which Patrick's own sessions share, so it is registered by id only. FACTORY_HOME is `--home`,
+the environment, else `C:\factory-home`. The hook always exits 0.
+
 ### 11.2 The helper
 
 ```
@@ -644,7 +662,11 @@ Typical resources (the profile declares the real ones):
   (ports freed, containers stopped) before anyone else gets it.
 - A holder that is a process rather than a claude agent (`adopt.mjs apply`, the dry run's setup, `install.mjs`)
   records its `pid` on request; `reconcile` treats it as live while that process exists (`process.kill(pid, 0)`)
-  and revokes it once it has exited, whatever the agents listing says.
+  and revokes it once it has exited, whatever the agents listing says. The process's start time is recorded with
+  it (`pid_started`; Windows: PowerShell `Get-Process` StartTime, about a second; elsewhere `ps -o lstart=`), and
+  reconcile compares it: a different start time (the pid was reused) or one that can't be read while one was
+  recorded is stale. An entry with no recorded start time (older, or unreadable at request) is judged by the pid
+  alone (D56).
 - Order: the integrator first, then work on the longest dependency chain, then oldest request first.
 - The ledger must agree with every session's `leases` and `live_target`. A mismatch is investigated, never
   silently fixed.
@@ -807,8 +829,10 @@ When an effort closes, its folder is archived outside git and only a summary is 
 
 ## 16. Open items
 
-- **Heartbeat env:** the hook writes only when `FACTORY_SESSION` and `FACTORY_STATUS_DIR` are set, and the launch
-  command (`claude --bg ...`) sets neither today, so launched sessions write no heartbeat yet.
+- **Heartbeat registry gaps (D57):** a session's first tool calls, before its parent registers the printed id, get
+  no heartbeat when it runs in the main checkout (the orchestrator); a session the parent forgot to register gets
+  none at all. Not yet checked against a live `claude --bg` session that its hook input carries the full
+  `session_id` with the printed short id as prefix (spike T1 says the short id is that prefix).
 - **Doorbell race:** a parent skips the doorbell for a busy child, which reads at its next step boundary. If the
   child had just read and was ending its turn, the entry waits for the parent's next `inbox.mjs due` (every pass,
   and every attention doorbell from that child starts one).

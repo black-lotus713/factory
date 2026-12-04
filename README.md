@@ -66,7 +66,10 @@ node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push
 - It writes `.claude/skills/orchestrate/SKILL.md` (the `orchestrate` skill, person-invoked) and, with
   `--with-heartbeat`, merges the heartbeat hooks (`tools/heartbeat.mjs` on PostToolUse, and with `--turn-start` on
   UserPromptSubmit) into `.claude/settings.json`, keeping every existing key and hook. They only write the
-  heartbeat file; they never message anyone.
+  heartbeat file; they never message anyone. A `claude --bg` session gets no environment from its launcher, so the
+  hook finds its session in `%FACTORY_HOME%\machine\heartbeat-sessions.json`, which every launcher fills right
+  after a launch (`tools/heartbeat.mjs register`: name, status dir, the printed id, and the worktree for sessions
+  launched with `--worktree`); a session it can't place gets no heartbeat.
 - The skill records where the factory is (`FACTORY_DIR` if set, else this folder); `FACTORY_DIR` at run time
   overrides it. Tools, briefs and skills still run from the factory.
 - These files are the repo's rules (M): they are committed only on branch `factory/install` (from main, `--base`
@@ -92,13 +95,15 @@ orchestrator on his go. Without it, the same steps by hand:
    (`briefs\<effort>-orch.md`), the `.parent` file and `state.md`, and prints the launch command. It warns (never
    refuses) when the repo's installed orchestrate skill differs from this factory's (with the diff), and alerts
    when the gate holds `factory/install` commits (`tools/check-gate.mjs`).
-3. Launch on Patrick's go: the same command with `--approve` instead of `--print`. `--approve` turns exactly the
-   draft he was shown into the immutable `authority-v1.md` (with `approved_by`, `approved_at`); a draft that would
-   differ is refused (`DRAFT_CHANGED`: print and show it again). The launch refuses without an approved authority
+3. Launch on Patrick's go: the same command, with the same grants, and `--approve` instead of `--print`.
+   `--approve` turns exactly the draft he was shown into the immutable `authority-v1.md` (with `approved_by`, only
+   `patrick` or `patrick-direct`, and `approved_at`); without the grants it refuses (`GRANTS_REQUIRED`), and
+   grants that would not render exactly that draft are refused (`DRAFT_CHANGED`: print and show it again). The launch refuses without an approved authority
    file; an approved version with the same grants is reused, other grants (or an older file without approval)
    need a new, approved version. It checks the repo folder is trusted (fails closed), runs
    `claude --bg --name <effort>-orch --model opus --effort high --add-dir <effort dir> ... "<launch prompt>"` from
-   the main checkout (brief as a file, no quotes inside the prompt), and records the id in `state.md`.
+   the main checkout (brief as a file, no quotes inside the prompt), and records the id in `state.md` and in the
+   heartbeat registry (`%FACTORY_HOME%\machine\heartbeat-sessions.json`, below).
 4. Optional: register the watchdog (`tools\watchdog.ps1`; a commented `Register-ScheduledTask` example is at its
    top). Watch with `claude attach <name>` (left arrow: agent view, Ctrl+Z: shell).
 
