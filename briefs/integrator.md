@@ -36,6 +36,10 @@ steps 1-4), with two extra rules:
   it to {{parent}} as a need for Patrick.
 - Merge it promptly: until a pushed factory branch is in {{gate_branch}}, no effort on this repo can write
   `.factory` (the factory's `factory-config` lease refuses). You never take or release that lease yourself.
+- **Never `factory/install`.** That branch carries the repo's `.claude\` launcher (the repo's rules, category
+  M), not `.factory\`; only Patrick merges it, wherever it goes. If you are handed it, don't merge, cherry-pick
+  or rebase it: report it to {{parent}} as a need for Patrick. Your authority file's `factory_merge` block states
+  this exclusion.
 
 You never merge anything into {{main_branch}} and never push it, factory branches included: a factory branch
 reaches {{main_branch}} only through Patrick's own main merge.

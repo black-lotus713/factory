@@ -31,6 +31,10 @@
       "maxItems": 1,
       "items": { "const": "orchestrator" }
     },
+    "factory_merge": {
+      "description": "The integrator's right to merge factory branches into the gate: factory/* whose change is all .factory/, never factory/install (the repo's .claude launcher, category M, merged only by Patrick). Exactly this value.",
+      "const": { "integrator": { "branches": ["factory/*"], "except": ["factory/install"], "paths": [".factory/"] } }
+    },
     "repo_categories": {
       "description": "The repo categories declared by the profile this file was rendered from. A grant may name only these beyond A-J and N.",
       "type": "array",

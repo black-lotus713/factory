@@ -7,6 +7,8 @@
 // only Patrick's answers create; they are never K, L, M or a base letter.
 // Authority files also state `factory_commit: ["orchestrator"]`: the orchestrator alone may commit and push the
 // effort's factory/* branch through tools/factory-commit.mjs. Not a category; no other role may hold it.
+// And they state the integrator's factory-branch merge right (`factory_merge`): factory/* into the gate, `.factory/`
+// paths only, EXCEPT factory/install (the repo's .claude launcher, category M), which only Patrick merges.
 import path from 'node:path';
 import { readFileSync, readdirSync, existsSync, mkdirSync, openSync, writeSync, closeSync, fsyncSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -26,6 +28,15 @@ export function hasFactoryCommitRight(data) {
   return Array.isArray(data?.factory_commit) && data.factory_commit.includes('orchestrator')
     && data.factory_commit.every((w) => FACTORY_COMMIT_ROLES.includes(w));
 }
+/**
+ * The integrator's gate-merge right for factory branches (D38): factory/* only if the change is all `.factory/`,
+ * and never factory/install (the installed launcher is the repo's rules, M: Patrick merges it himself).
+ * The only value an authority file may carry under `factory_merge`.
+ */
+export const FACTORY_MERGE = Object.freeze({
+  integrator: Object.freeze({ branches: Object.freeze(['factory/*']), except: Object.freeze(['factory/install']), paths: Object.freeze(['.factory/']) }),
+});
+const plain = (v) => JSON.parse(JSON.stringify(v));
 export { isRepoCategoryId };
 
 /** Repo category ids a profile declares (valid ids only). */
@@ -256,6 +267,8 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   };
   // The orchestrator's one git write (D35): not a category, implies none, never given to another role.
   data.factory_commit = [...FACTORY_COMMIT_ROLES];
+  // The integrator's factory-branch merge right: .factory/ only, never factory/install (D38).
+  data.factory_merge = plain(FACTORY_MERGE);
   const repoCats = (profile?.categories || []).filter((c) => isRepoCategoryId(c?.id))
     .map((c) => ({ id: c.id, name: String(c.name), description: String(c.description) }));
   if (repoCats.length) data.repo_categories = repoCats;
@@ -281,6 +294,12 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   out.push('branch, only through tools/factory-commit.mjs (`.factory/` paths only, never main), while it holds the');
   out.push('`factory-config:<repo>` lease. This is not a category and implies none: beyond it the orchestrator holds');
   out.push('only its grants above.');
+  out.push('');
+  out.push('## Factory branch merges (`factory_merge`)');
+  out.push('');
+  out.push('The integrator may merge a `factory/*` branch into the gate (category D) only if it changes nothing but');
+  out.push('`.factory/` paths. `factory/install` is excluded: it carries the repo\'s `.claude/` launcher (the rules,');
+  out.push('category M) and only Patrick merges it. No session merges it, into the gate or anywhere else.');
   out.push('');
   if (repoCats.length) {
     out.push('## Repo categories (defined by Patrick for this repo; never K, L or M)');
@@ -349,6 +368,11 @@ export function validateAuthority(text) {
       });
       if (new Set(fc).size !== fc.length) errors.push('/factory_commit: duplicate entries');
     }
+  }
+  // factory_merge: exactly the integrator's .factory-only right with factory/install excluded (checked in code too).
+  if (data && typeof data === 'object' && data.factory_merge !== undefined
+    && JSON.stringify(data.factory_merge) !== JSON.stringify(FACTORY_MERGE)) {
+    errors.push(`/factory_merge: must be exactly ${JSON.stringify(FACTORY_MERGE)} (factory/* into the gate, .factory/ only, never factory/install)`);
   }
   if (data && typeof data.grants === 'object' && data.grants) {
     for (const [who, cats] of Object.entries(data.grants)) {
