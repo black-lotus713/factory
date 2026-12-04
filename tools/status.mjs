@@ -2,6 +2,7 @@
 // Status helper: the only writer of <statusDir>/<name>.json and <name>.log.jsonl.
 // Validates against schemas/status.schema.json, stamps `updated`, writes atomically,
 // and appends exactly one log line per change. See docs/design.md section 11.
+// init/update/need also say whether the change needs a doorbell to the parent (section 7.2, D47).
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -13,6 +14,35 @@ const SESSION_CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'N
 // Repo categories (O-Z, OO-ZZ) are also holdable; K, L and M never are.
 const holdable = (c) => SESSION_CATEGORIES.includes(c) || (typeof c === 'string' && /^[O-Z]{1,2}$/.test(c));
 const LOG_TEXT_MAX = 500;
+
+// Doorbells (D47): only these states send a message to the parent. Progress states are status-file only.
+export const ATTENTION_STATES = Object.freeze(['waiting_decision', 'held_for_patrick', 'blocked_env',
+  'ready_for_integration', 'escalated', 'failed', 'done', 'stopped_handoff']);
+export const PROGRESS_STATES = Object.freeze(['launching', 'planning', 'building', 'checking', 'waiting_resource']);
+
+/**
+ * Does the change prev -> next need a doorbell to the parent? Yes when the session enters an attention state
+ * (a state change into one), or when a need appears that wasn't in prev (a need is a question for the parent,
+ * whatever the state, e.g. a lease request in waiting_resource). Returns { ring, line, reason }; line is the exact
+ * message to send: `DOORBELL <state> <updated>` (the receiver reads the file, never the message).
+ */
+export function doorbell(prev, next) {
+  if (!next) return { ring: false, line: 'no doorbell', reason: 'no snapshot' };
+  const before = new Set((prev?.needs || []).map((n) => n.id));
+  const added = (next.needs || []).filter((n) => !before.has(n.id)).map((n) => n.id);
+  const entered = ATTENTION_STATES.includes(next.state) && prev?.state !== next.state;
+  if (entered || added.length) {
+    const reason = entered ? `entered ${next.state}` : `new need ${added.join(',')}`;
+    return { ring: true, line: `DOORBELL ${next.state} ${next.updated}`, reason };
+  }
+  const why = ATTENTION_STATES.includes(next.state) ? `already ${next.state}, parent was told` : `${next.state} is progress: status file only`;
+  return { ring: false, line: `no doorbell (${why})`, reason: why };
+}
+
+const printWithDoorbell = (prev, next) => {
+  console.log(formatSnapshot(next));
+  console.log(doorbell(prev, next).line);
+};
 
 const snapFile = (dir, name) => path.join(dir, `${checkName(name)}.json`);
 const logFile = (dir, name) => path.join(dir, `${checkName(name)}.log.jsonl`);
@@ -148,8 +178,11 @@ const USAGE = `usage:
                   [--state held_for_patrick] [--name N] [--dir D]
   status.mjs answer <name> <needId> --answer "..." --by WHO [--dir D]
   status.mjs show [<name>] [--dir D] [--json]
+  status.mjs doorbell-states
   status.mjs validate <file.json>
-name/dir default to env FACTORY_SESSION / FACTORY_STATUS_DIR.`;
+name/dir default to env FACTORY_SESSION / FACTORY_STATUS_DIR.
+init/update/need end with one line: "DOORBELL <state> <updated>" (send exactly that to your parent) or
+"no doorbell (...)" (send nothing). A doorbell is due on entering ${ATTENTION_STATES.join(', ')}, or on a new need.`;
 
 function main(argv) {
   const [cmd, ...rest] = argv;
@@ -179,7 +212,7 @@ function main(argv) {
       };
       for (const k of ['item', 'worktree', 'branch', 'plan']) if (typeof flags[k] === 'string') snap.work[k] = flags[k];
       if (existsSync(snapFile(needDir(), name)) && !flags.force) throw codedError('EXISTS', `${name} already has a snapshot (use update)`);
-      console.log(formatSnapshot(writeSnapshot(needDir(), snap)));
+      printWithDoorbell(null, writeSnapshot(needDir(), snap));
       return 0;
     }
     case 'update': {
@@ -187,7 +220,8 @@ function main(argv) {
       if (typeof flags.state === 'string') patch.state = flags.state;
       if (typeof flags.next === 'string') patch.next_step = flags.next;
       if (typeof flags.last === 'string') patch.last_action = flags.last;
-      console.log(formatSnapshot(updateStatus(needDir(), sessionName(), patch)));
+      const prev = readSnapshot(needDir(), sessionName());
+      printWithDoorbell(prev, updateStatus(needDir(), sessionName(), patch));
       return 0;
     }
     case 'need': {
@@ -201,7 +235,7 @@ function main(argv) {
       const patch = { needs: [...cur.needs, need] };
       if (typeof flags.state === 'string') patch.state = flags.state;
       else if (need.kind === 'unmapped_action' || need.kind === 'patrick_gate') patch.state = 'held_for_patrick';
-      console.log(formatSnapshot(updateStatus(needDir(), name, patch)));
+      printWithDoorbell(cur, updateStatus(needDir(), name, patch));
       return 0;
     }
     case 'answer': {
@@ -218,6 +252,10 @@ function main(argv) {
       console.log(formatSnapshot(snap, hb));
       return snap ? 0 : 1;
     }
+    case 'doorbell-states':
+      console.log(`attention (doorbell): ${ATTENTION_STATES.join(' ')}
+progress (status file only): ${PROGRESS_STATES.join(' ')}`);
+      return 0;
     case 'validate': {
       const r = validateSnapshot(readJson(pos[0]));
       console.log(r.ok ? 'ok' : r.errors.join('\n'));
