@@ -29,7 +29,7 @@ repo; it is not part of any product. Windows 10 first, Node 24, no dependencies,
 | `briefs/` | launch-brief templates: `core.md` plus one per role |
 | `skills/` | `tune-categories`, and orchestrated-mode `write-spec`, `decompose`, `write-plan`, `worker-session` |
 | `templates/orchestrate/SKILL.md` | the launcher skill `install.mjs` renders into a repo's `.claude/skills/orchestrate/` |
-| `tools/` | `status`, `heartbeat`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
+| `tools/` | `status`, `heartbeat`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install`, `check-gate` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
 | `schemas/` | JSON Schemas for status, profile, authority, decision, lease |
 
 Run-time state lives outside git under `FACTORY_HOME` (env var, default `C:\factory-home`): the machine-wide lease
@@ -83,10 +83,15 @@ orchestrator on his go. Without it, the same steps by hand:
    `node C:\factory\tools\start-effort.mjs <repo> --effort <effort> --readme <file> --grants-file <file> --print`.
    It checks the repo is adopted (the gate, or `--base factory/adopt` while adoption isn't merged, must hold a
    profile), creates `%FACTORY_HOME%\efforts\<repo>\<effort>\` and its factory worktree (`factory/<effort>`),
-   renders `authority-v1.md`, the orchestrator brief (`briefs\<effort>-orch.md`), the `.parent` file and
-   `state.md`, and prints the launch command. Patrick approves the authority file; it is never edited, only
-   superseded (different grants before the launch write the next version).
-3. Launch: the same command without `--print`. It checks the repo folder is trusted (fails closed), runs
+   renders the authority file as a draft (`authority-v1.draft.md`, printed in full), the orchestrator brief
+   (`briefs\<effort>-orch.md`), the `.parent` file and `state.md`, and prints the launch command. It warns (never
+   refuses) when the repo's installed orchestrate skill differs from this factory's (with the diff), and alerts
+   when the gate holds `factory/install` commits (`tools/check-gate.mjs`).
+3. Launch on Patrick's go: the same command with `--approve` instead of `--print`. `--approve` turns exactly the
+   draft he was shown into the immutable `authority-v1.md` (with `approved_by`, `approved_at`); a draft that would
+   differ is refused (`DRAFT_CHANGED`: print and show it again). The launch refuses without an approved authority
+   file; an approved version with the same grants is reused, other grants (or an older file without approval)
+   need a new, approved version. It checks the repo folder is trusted (fails closed), runs
    `claude --bg --name <effort>-orch --model opus --effort high --add-dir <effort dir> ... "<launch prompt>"` from
    the main checkout (brief as a file, no quotes inside the prompt), and records the id in `state.md`.
 4. Optional: register the watchdog (`tools\watchdog.ps1`; a commented `Register-ScheduledTask` example is at its

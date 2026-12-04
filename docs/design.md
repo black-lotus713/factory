@@ -115,6 +115,11 @@ worktree (`claude rm` also removes the session's worktree, which the copy is sti
   and the categories that session holds.
 - **Authority files are immutable per version** (`authority-v1.md`, `authority-v2.md`). A change is a new version,
   never an edit. `versions.json` beside them holds each version's hash, so an edited file is detected.
+- **Approval is recorded in the file.** A new or changed authority is first a draft (`authority-vN.draft.md`:
+  not a version, not hashed, replaceable). Only `start-effort.mjs --approve`, which the orchestrate skill passes
+  after Patrick's go, turns exactly that draft into `authority-vN.md` with `approved_by` and `approved_at` in the
+  json block; growth versions are written approved from his recorded answer (`render-authority ... --approved-by
+  patrick`, D25). The launch refuses without an approved file; an older file without approval needs a new version.
 - **The orchestrator's factory-commit right is stated in the file.** Its json block carries
   `"factory_commit": ["orchestrator"]`: the orchestrator, and no other role or session, may commit and push the
   effort's `factory/<effort>` branch, only through `tools/factory-commit.mjs` (Section 5.7). It is not a category
@@ -308,9 +313,16 @@ and skills still run from the factory (nothing vendored).
 - `tools/start-effort.mjs <repo> --effort <e> --grants-file <f> --readme <f> [--print]` is the "start an effort"
   steps as one script: adoption check (the factory branch's start holds a profile, else `NOT_ADOPTED`), effort
   folder, factory worktree, authority (K, L, M refused; the orchestrator holds none; reused when the grants are
-  unchanged, else the next version), orchestrator brief, `.parent`, `state.md`, trust check (fails closed) and
-  `claude --bg` from the main checkout. `--print` does everything except the launch and prints the command.
-  The dry run reuses its pieces.
+  unchanged and approved, else a draft of the next version), orchestrator brief, `.parent`, `state.md`, trust
+  check (fails closed) and `claude --bg` from the main checkout. `--print` does everything except the launch and
+  prints the command and the draft; `--approve` (after Patrick's go) makes the draft the approved version, and the
+  launch refuses without one. It warns when the repo's installed launcher differs from this factory's rendering
+  (diff shown) and alerts when the gate holds `factory/install` commits. The dry run reuses its pieces.
+- `tools/install.mjs` holds the exclusive lease `factory-install:<repo>` (with its pid) for its whole run, so two
+  installs of one repo never interleave; busy => `LEASE_BUSY`, nothing written.
+- `tools/check-gate.mjs <repo> [--gate gate] [--main main] [--fetch]` is the backstop for `factory_merge`: exit 3
+  (ALERT for Patrick) when the gate holds a commit reachable from `factory/install` but not from main, or a commit
+  not in main touching `.claude/skills/orchestrate/`. The orchestrator runs it in its restart protocol.
 
 ## 6. Trust
 
@@ -583,6 +595,9 @@ Typical resources (the profile declares the real ones):
   the holder, it doesn't revoke (`reconcile` lists them as overdue).
 - A stale lease (holder gone or blocked) is revoked with `REVOKE`, logged, and cleaned up by a utility session
   (ports freed, containers stopped) before anyone else gets it.
+- A holder that is a process rather than a claude agent (`adopt.mjs apply`, the dry run's setup, `install.mjs`)
+  records its `pid` on request; `reconcile` treats it as live while that process exists (`process.kill(pid, 0)`)
+  and revokes it once it has exited, whatever the agents listing says.
 - Order: the integrator first, then work on the longest dependency chain, then oldest request first.
 - The ledger must agree with every session's `leases` and `live_target`. A mismatch is investigated, never
   silently fixed.
@@ -592,7 +607,9 @@ Typical resources (the profile declares the real ones):
 ### 13.1 Orchestrator restart protocol (runs on every start)
 
 1. Read `state.md` and note when it was last reconciled. Make sure the effort's factory worktree exists
-   (`factory-commit.mjs ensure`, Section 5.7).
+   (`factory-commit.mjs ensure`, Section 5.7). Check the authority file carries `approved_by`/`approved_at`.
+   Run `tools/check-gate.mjs`: an ALERT (factory/install merged into the gate) goes to Patrick at once and stops
+   further gate merges until he answers; nobody reverts it on their own.
 2. Run `claude agents --json --all` and `ListAgents`; match every session in `state.md` by name. Record live or
    missing, `status`, `state`, and its status file's `updated`.
 3. Update the `.parent` files if this orchestrator replaced another (and the `orchestrator_name:` and
@@ -643,6 +660,7 @@ notification. The script never registers itself; it carries a commented `Registe
     state.md
     decisions.jsonl
     authority-v1.md, authority-v2.md, ..., versions.json
+    authority-vN.draft.md                    the next version until Patrick approves it (not a version)
     briefs\<session>.md                      rendered from the factory's templates
     sessions\<session>.parent                written only by that session's parent
     status\<session>.json
@@ -669,7 +687,7 @@ C:\factory\                                  (the factory repo, in git, reviewed
   skills\*\SKILL.md                          tune-categories and the orchestrated-mode pipeline skills
   templates\orchestrate\SKILL.md             the launcher skill install.mjs renders into a repo
   tools\status.mjs, heartbeat.mjs, leases.mjs, decisions.mjs, profile.mjs, adopt.mjs, scan.mjs, growth.mjs,
-       factory-commit.mjs, start-effort.mjs, install.mjs, watchdog.ps1, dry-run.mjs
+       factory-commit.mjs, start-effort.mjs, install.mjs, check-gate.mjs, watchdog.ps1, dry-run.mjs
   schemas\                                   JSON Schemas
 ```
 
@@ -745,7 +763,8 @@ When an effort closes, its folder is archived outside git and only a summary is 
 |---|---|
 | Adopt a repo | `node C:\factory\tools\adopt.mjs <repo>`, then the `tune-categories` skill |
 | Install the launcher | `node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push` (branch `factory/install`; Patrick merges it) |
-| Start an effort | `/orchestrate <effort>` in the repo, or `node C:\factory\tools\start-effort.mjs <repo> --effort <e> --grants-file <f> --readme <f> [--print]` |
+| Start an effort | `/orchestrate <effort>` in the repo, or `node C:\factory\tools\start-effort.mjs <repo> --effort <e> --grants-file <f> --readme <f> --print`, then the same with `--approve` on Patrick's go |
+| Gate backstop | `node C:\factory\tools\check-gate.mjs <repo> --gate <gate> --main <main> [--fetch]` (exit 3: factory/install is in the gate; tell Patrick) |
 | Start a session | `claude --bg --name <n> --worktree <w> --model <m> --effort <e> --add-dir <effort dir> --permission-mode auto "<launch prompt>"` |
 | List sessions (scripts) | `claude agents --json` (add `--all` for stopped ones) |
 | Watch or answer one | `claude attach <name>`; **←** back to the agent view, **Ctrl+Z** back to the shell; the session keeps running |
