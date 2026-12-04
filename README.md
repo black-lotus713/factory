@@ -33,7 +33,7 @@ repo; it is not part of any product. Windows 10 first, Node 24, no dependencies,
 | `briefs/` | launch-brief templates: `core.md` plus one per role |
 | `skills/` | `tune-categories`, and orchestrated-mode `write-spec`, `decompose`, `write-plan`, `worker-session` |
 | `templates/orchestrate/SKILL.md` | the launcher skill `install.mjs` renders into a repo's `.claude/skills/orchestrate/` |
-| `tools/` | `status`, `heartbeat`, `inbox`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install`, `check-gate`, `usage-limit` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
+| `tools/` | `status`, `heartbeat`, `inbox`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install`, `check-gate`, `usage-limit`, `agents` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
 | `schemas/` | JSON Schemas for status, profile, authority, decision, lease |
 
 Run-time state lives outside git under `FACTORY_HOME` (env var, default `C:\factory-home`): the machine-wide lease
@@ -55,6 +55,21 @@ worktree `factory-wt\` (branch `factory/<effort>`): the `.factory` in force duri
    pushed. The repo's main checkout is untouched. The integrator may merge `factory/adopt` into the gate;
    Patrick's main merge takes it to main.
 
+## Install the heartbeat hooks (once per machine; recommended)
+
+```
+node C:\factory\tools\install.mjs --user-heartbeat
+```
+
+It merges the heartbeat hooks (PostToolUse, and UserPromptSubmit with `--turn-start`) into your user-level
+`~\.claude\settings.json`, keeping every existing key and hook; before the factory's first change the file is
+copied to `settings.json.factory-backup`. Re-running changes nothing; `--remove` takes the hooks out again. At user
+level the hooks survive a session's branch being reset to the gate (which has no `.claude\settings.json`, so a
+repo-level hook is lost and the heartbeat freezes; D70). They run for every Claude Code session on the machine
+(about 75 ms per tool call) and write only for sessions in the factory's heartbeat registry. If a repo also carries
+the repo-level hook (`--with-heartbeat`, below), that one stands down, so nothing is written twice.
+`heartbeat.mjs register` warns when a session has neither.
+
 ## Install the launcher (optional)
 
 After adoption, Patrick can put a thin launcher into the repo, so an effort starts from inside it:
@@ -69,7 +84,8 @@ node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push
   heartbeat file; they never message anyone. A `claude --bg` session gets no environment from its launcher, so the
   hook finds its session in `%FACTORY_HOME%\machine\heartbeat-sessions.json`, which every launcher fills right
   after a launch (`tools/heartbeat.mjs register`: name, status dir, the printed id, and the worktree for sessions
-  launched with `--worktree`); a session it can't place gets no heartbeat.
+  launched with `--worktree`); a session it can't place gets no heartbeat. Prefer the user-level hooks (above):
+  `--with-heartbeat` is kept for repos that want the hook in their own rules.
 - The skill records where the factory is (`FACTORY_DIR` if set, else this folder); `FACTORY_DIR` at run time
   overrides it. Tools, briefs and skills still run from the factory.
 - These files are the repo's rules (M): they are committed only on branch `factory/install` (from main, `--base`
@@ -103,7 +119,10 @@ orchestrator on his go. Without it, the same steps by hand:
    need a new, approved version. It checks the repo folder is trusted (fails closed), runs
    `claude --bg --name <effort>-orch --model opus --effort medium --add-dir <effort dir> ... "<launch prompt>"` from
    the main checkout (brief as a file, no quotes inside the prompt), and records the id in `state.md` and in the
-   heartbeat registry (`%FACTORY_HOME%\machine\heartbeat-sessions.json`, below).
+   heartbeat registry (`%FACTORY_HOME%\machine\heartbeat-sessions.json`, below). Then it checks the session in
+   `claude agents --json --all` (`tools/agents.mjs check`): listed blocked (`status: waiting` / `state: blocked`)
+   or never alive fails the launch (`LAUNCH_BLOCKED` / `LAUNCH_NOT_ALIVE`; the id stays recorded, nothing is
+   retried).
 4. Optional: register the watchdog (`tools\watchdog.ps1`; a commented `Register-ScheduledTask` example is at its
    top). Watch with `claude attach <name>` (left arrow: agent view, Ctrl+Z: shell).
    The watchdog is also the usage-limit alarm clock (D65-D67): when the account hits a usage limit it holds the
@@ -111,6 +130,11 @@ orchestrator on his go. Without it, the same steps by hand:
    orchestrator with a prompt to run its restart protocol. While a hold is active `start-effort` refuses
    (`USAGE_HOLD`; `--print` still works). Show or drop the hold: `node tools\usage-limit.mjs hold` / `hold clear`.
    It works for efforts started before this change (it reads only `state.md`'s first two lines).
+   Every resume, by the watchdog or a parent session, uses the session's **full** id (D69): `claude --bg --resume`
+   with the 8-character id plus flags can open an interactive picker inside the background session that blocks it
+   forever. `state.md` keeps the short id; `node tools\agents.mjs resolve <short id or name>` prints the full one
+   (fails closed when not found or ambiguous), and `node tools\agents.mjs check <id>` after a launch or resume
+   reports a blocked session (the watchdog notifies once and does not retry).
 
 `tools/dry-run.mjs` does the same for the sample repo (reusing `start-effort.mjs`) and is a working example.
 
