@@ -119,13 +119,20 @@ function normalizeDeclaration(resource, { kind, slots, max_hold_minutes: maxHold
  * (resource, session). The first declaration fixes kind/slots; a mismatch throws RESOURCE_CONFLICT.
  */
 export async function request(home, opts = {}) {
-  const { resource, kind, slots, holder, priority, max_hold_minutes } = opts;
+  const { resource, kind, slots, holder, priority, max_hold_minutes, startTimeOf = processStartTime } = opts;
   if (!resource || typeof resource !== 'string') throw fail('BAD_REQUEST', 'resource is required');
   if (!holder || !holder.session) throw fail('BAD_REQUEST', 'holder.session is required');
   // A holder that is a process, not a claude agent (adopt apply, the dry run's setup, install), records its pid:
   // reconcile then judges it by that process, not by the agents list (D44).
   const pid = holder.pid == null ? null : Number(holder.pid);
   if (pid != null && (!Number.isInteger(pid) || pid < 1)) throw fail('BAD_REQUEST', `holder.pid must be a positive integer, got ${holder.pid}`);
+  // ...and the process's start time with it (D56), so a reused pid is told apart from the holder. Read before the
+  // lock (it may spawn PowerShell); not readable => not recorded (reconcile then judges by the pid alone).
+  let pidStarted = null;
+  if (pid != null) {
+    pidStarted = holder.pid_started ?? null;
+    if (pidStarted == null) { try { pidStarted = startTimeOf(pid); } catch { pidStarted = null; } }
+  }
   return mutate(home, (ledger, ctx) => {
     const nowMs = Date.now();
     let res = ledger.resources[resource];
@@ -159,6 +166,7 @@ export async function request(home, opts = {}) {
       requested_at: iso(nowMs),
       ...(priority != null ? { priority } : {}),
       ...(pid != null ? { pid } : {}),
+      ...(pid != null && pidStarted ? { pid_started: pidStarted } : {}),
     };
     ctx.changed = true;
     const base = { at: iso(nowMs), resource, session: entry.session, effort: entry.effort, repo: entry.repo };
@@ -245,10 +253,47 @@ export function pidAlive(pid) {
   }
 }
 
-/** Why a session is stale, or null if it's alive. Mutates entry.blocked_since. */
-function staleReason(entry, agent, nowMs, ctx, isAlive = pidAlive) {
-  // A process holder (recorded pid) is live exactly while its process is: the agents list doesn't know it.
-  if (Number.isInteger(entry.pid)) return isAlive(entry.pid) ? null : `holder process ${entry.pid} has exited`;
+/**
+ * When the process with this pid started, as an ISO string (ms precision), or null if it can't be read (no such
+ * process, access denied, timeout). Windows: one PowerShell Get-Process call (about a second; used only on lease
+ * requests that carry a pid and on reconcile of such entries); elsewhere `ps -o lstart=`. Both reads of one
+ * process come from the same source, so an exact comparison is safe.
+ */
+export function processStartTime(pid) {
+  if (!Number.isInteger(pid) || pid < 1) return null;
+  let r;
+  if (process.platform === 'win32') {
+    r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+      `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
+    { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  } else {
+    r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 15000, env: { ...process.env, LC_ALL: 'C' } });
+  }
+  if (r.error || r.status !== 0) return null;
+  const text = String(r.stdout || '').trim();
+  if (!text) return null;
+  // .NET's 'o' has 7 fractional digits; keep milliseconds so Date parses it the same way every time.
+  const ms = Date.parse(text.replace(/(\.\d{3})\d+/, '$1'));
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+}
+
+/**
+ * Why a session is stale, or null if it's alive. Mutates entry.blocked_since.
+ * A process holder (recorded pid) is live exactly while its process is: the agents list doesn't know it. With a
+ * recorded start time (D56) the process must also be the same one: a different start time (the pid was reused), or
+ * a start time that can't be read, is stale. Without one (older entries, or unreadable at request) the pid alone
+ * decides, as before.
+ */
+function staleReason(entry, agent, nowMs, ctx, isAlive = pidAlive, startTimeOf = processStartTime) {
+  if (Number.isInteger(entry.pid)) {
+    if (!isAlive(entry.pid)) return `holder process ${entry.pid} has exited`;
+    if (!entry.pid_started) return null;
+    let now = null;
+    try { now = startTimeOf(entry.pid); } catch { now = null; }
+    if (now == null) return `holder process ${entry.pid}: its start time can't be read (recorded ${entry.pid_started}); treated as gone`;
+    if (now !== entry.pid_started) return `pid ${entry.pid} was reused (process started ${now}, holder started ${entry.pid_started})`;
+    return null;
+  }
   if (!agent) return 'no agent session with this name';
   if (DEAD_STATUSES.has(agent.status)) return `agent status is ${agent.status}`;
   if (agent.state === 'blocked') {
@@ -269,7 +314,7 @@ function staleReason(entry, agent, nowMs, ctx, isAlive = pidAlive) {
  * Compare the ledger with live agents. Stale holders and queued requests are revoked (logged)
  * and queues promoted. Holders past max_hold_minutes are reported as overdue, never revoked.
  */
-export async function reconcile(home, { agents = [], now, isAlive = pidAlive } = {}) {
+export async function reconcile(home, { agents = [], now, isAlive = pidAlive, startTimeOf = processStartTime } = {}) {
   const nowMs = now ?? Date.now();
   const byName = new Map();
   for (const a of agents) if (a && a.name) byName.set(a.name, a);
@@ -280,7 +325,7 @@ export async function reconcile(home, { agents = [], now, isAlive = pidAlive } =
     for (const [id, res] of Object.entries(ledger.resources)) {
       for (const list of [res.holders, res.queue]) {
         for (const entry of [...list]) {
-          const reason = staleReason(entry, byName.get(entry.session), nowMs, ctx, isAlive);
+          const reason = staleReason(entry, byName.get(entry.session), nowMs, ctx, isAlive, startTimeOf);
           if (reason) {
             const r = revokeIn(id, res, entry.session, reason, 'reconcile', ctx, nowMs);
             if (r) revoked.push(r);
@@ -363,7 +408,8 @@ function parseArgs(argv) {
 const USAGE = `usage: node tools/leases.mjs <command> [--home DIR]
   request   --resource R --session S [--kind exclusive|counted] [--slots N] [--effort E] [--repo R]
             [--priority integrator|N] [--max-hold MIN] [--pid P]
-            (--pid: the holder is that process, not a claude agent; reconcile checks the process instead)
+            (--pid: the holder is that process, not a claude agent; reconcile checks the process instead. Its
+            start time is recorded with it (pid_started) and must still match on reconcile: a reused pid is stale)
   release   --resource R --session S
   revoke    --resource R --session S --reason TEXT [--by WHO]
   reconcile [--agents-file FILE | --agents-json TEXT] [--now MS]   (default: runs claude agents --json --all)
