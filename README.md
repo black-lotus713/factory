@@ -15,6 +15,8 @@ repo; it is not part of any product. Windows 10 first, Node 24, no dependencies,
   categories), committed in that repo's git. Factory changes are committed only on `factory/<effort>` branches
   (adoption: `factory/adopt`) by `tools/factory-commit.mjs`, and contain only `.factory/` paths. The integrator
   may merge them into the gate; they reach main only by Patrick's main merge. No factory path touches main.
+  Efforts on one repo write `.factory` in turn, under the machine-wide lease `factory-config:<repo>`
+  (`factory-commit.mjs lock`), and only the orchestrator holds the commit right its authority file states.
 
 ## Layout
 

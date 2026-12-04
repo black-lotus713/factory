@@ -113,6 +113,11 @@ worktree (`claude rm` also removes the session's worktree, which the copy is sti
   and the categories that session holds.
 - **Authority files are immutable per version** (`authority-v1.md`, `authority-v2.md`). A change is a new version,
   never an edit. `versions.json` beside them holds each version's hash, so an edited file is detected.
+- **The orchestrator's factory-commit right is stated in the file.** Its json block carries
+  `"factory_commit": ["orchestrator"]`: the orchestrator, and no other role or session, may commit and push the
+  effort's `factory/<effort>` branch, only through `tools/factory-commit.mjs` (Section 5.7). It is not a category
+  and implies none. `validateAuthority` rejects any other value; `factory-commit.mjs` refuses a commit on
+  `factory/<effort>` whose authority file lacks it.
 - **More authority means a new launch prompt, not a message**: resume the session as a copy with the new grant, or
   Patrick attaches and approves directly.
 - **Anything not granted goes to Patrick**, through the orchestrator or by direct attach.
@@ -216,7 +221,8 @@ A repo is adopted with `node C:\factory\tools\adopt.mjs <repo>`, which runs the 
   Growth adds it to the profile's `categories` with the entry. An answer naming a category the profile doesn't
   declare, without a definition, is unclear: follow-up (`checkClear(answer, { categories })`).
 - **Where:** growth reads and writes the `.factory` of the effort's **factory worktree** (Section 5.7), never the
-  main checkout. After each growth step that wrote anything, the orchestrator commits and pushes it with
+  main checkout, under the `factory-config:<repo>` lease (Section 5.7). After each growth step that wrote
+  anything, the orchestrator commits and pushes it with
   `tools/factory-commit.mjs` and asks the integrator to merge `factory/<effort>` into the gate.
 
 ### 5.6 Tuning: `tune-categories`
@@ -250,6 +256,21 @@ The first step whenever the factory is applied to a repo, and again when a growt
 - The **integrator may merge a `factory/*` branch into the gate** (category D, like any green branch), if it
   changes only `.factory/` paths; it never resolves a conflict inside `.factory/` (that is M): it reports it.
 - A factory branch reaches main **only by Patrick's main merge** (K).
+- **Concurrent efforts on one repo** take turns through the exclusive machine-wide lease `factory-config:<repo>`
+  (the `tools/leases.mjs` ledger in FACTORY_HOME). Before writing a profile version or a decisions line, the writer
+  runs `factory-commit.mjs lock <repo> --name <effort> --holder <session>`: it takes the lease and brings
+  `factory/<effort>` up to date with the gate's `.factory/` (nothing to do, a fast-forward, or a rebase of commits
+  not yet pushed), so the next version number is free and `decisions.jsonl` appends on top. It refuses, releasing
+  the lease, when another effort holds it (`LEASE_BUSY`), when another factory branch carries `.factory` commits
+  that are in neither the gate nor this branch (`PENDING_FACTORY_MERGE`: the integrator merges it first), when
+  pushed commits would have to be rewritten (`NEEDS_GATE_MERGE`; never a force push), and on a rebase conflict
+  (`REBASE_CONFLICT`: aborted, nothing changed, held for Patrick; never resolved inside `.factory/`).
+- The lease is enforced where the writes happen: `growth.mjs handle` (before recording an answer or writing a
+  profile version), `decisions.mjs record` in a git checkout, `adopt.mjs apply` (takes it itself, releases when
+  done) and `factory-commit.mjs commit` (which also needs the branch to have the gate's `.factory/` changes).
+  Without it they fail closed: `LEASE_NOT_HELD`, nothing written. `commit --push` releases it after the push;
+  `unlock` releases it when nothing was written. Lock, sync, refusals, commits and unlocks are logged to
+  `<FACTORY_HOME>\machine\factory-config.log.jsonl` (the lease itself in `leases.log.jsonl`).
 
 ## 6. Trust
 
@@ -642,11 +663,21 @@ When an effort closes, its folder is archived outside git and only a summary is 
   always grantable, never Patrick-only, never a sub-scope or alias of K, L or M, recorded in the profile; ids O-Z,
   then OO-ZZ (Section 5.2). K, L and M remain Patrick-only always.
 
+- **Concurrent efforts on one repo:** `.factory` writes take turns under the exclusive lease
+  `factory-config:<repo>`, after bringing the factory branch up to date with the gate; a rebase conflict stops and
+  holds for Patrick (Section 5.7).
+- **Factory-commit right:** the authority file states that the orchestrator, and only it, may commit and push
+  `factory/*` through `tools/factory-commit.mjs`; it is not a category (Section 5.1).
+- **Accepted as they are:**
+  - *Repo categories in disguise:* no mechanical check that a repo category isn't a K, L or M action under another
+    name; only Patrick creates repo categories, and that is the safeguard.
+  - *`answered_by` trust:* the `answered_by` of a growth or adoption answer is trusted as for every other record
+    (status answers, decisions); nothing verifies it cryptographically.
+  - *Dry-run seeding commit:* the dry run's single commit of the sample product to main, in its throwaway sample
+    repo, is accepted. It is not a path for product repos: nothing in the factory commits to main there.
+
 ## 16. Open items
 
-- **Parallel efforts on one repo:** two `factory/<effort>` branches started from the same gate both write the
-  next `profile-vN.yaml` and append to `decisions.jsonl` and `versions.json`, so the second merge into the gate
-  conflicts inside `.factory/`. The integrator won't resolve that (M); how it is reconciled is not decided yet.
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.
 - **Watchdog notifications:** the watchdog shows a Windows notification on the desktop; a phone channel needs
@@ -670,7 +701,7 @@ When an effort closes, its folder is archived outside git and only a summary is 
 | Escalate a session's model | `claude --bg --resume <id> --model opus "<launch prompt>"` (forks a copy) |
 | Status snapshot | `node C:\factory\tools\status.mjs update ...` / `show <name>` / `answer <name> <need> ...` |
 | Leases | `node C:\factory\tools\leases.mjs <request, release, revoke, reconcile or show> ...` |
-| Factory worktree / commit | `node C:\factory\tools\factory-commit.mjs ensure <repo> --name <effort>` / `commit <repo> --name <effort> -m "..." --push` |
+| Factory worktree / commit | `node C:\factory\tools\factory-commit.mjs ensure <repo> --name <effort>` / `lock <repo> --name <effort> --holder <session>` / `commit <repo> --name <effort> --holder <session> -m "..." --push` / `unlock ...` |
 
 Notes from the spike: `--session-id` is ignored with `--bg`, so sessions are addressed by `--name` and the printed
 id is recorded; prompts with quotes break in PowerShell, so briefs live in files.
