@@ -32,7 +32,9 @@ There are two factories. The **base factory** is `C:\factory`: the base categori
 skills. It changes only by a new factory version. The **living factory** is `<repo>\.factory\` in each product
 repo, committed in that repo's own git, and it matures with the product: it holds only the repo-specific layer
 (profile versions, decisions, repo categories). Tools, briefs and skills always run from `C:\factory`. Factory
-changes travel on `factory/*` branches and never go to main by any factory path (Section 5.7).
+changes travel on `factory/*` branches and never go to main by any factory path (Section 5.7). A repo may also
+carry a thin **launcher**, the `orchestrate` skill in `<repo>\.claude\`, that starts an effort from inside the
+repo by calling the factory's scripts; nothing of the factory is vendored (Section 5.8).
 
 ## 2. Principles
 
@@ -118,6 +120,11 @@ worktree (`claude rm` also removes the session's worktree, which the copy is sti
   effort's `factory/<effort>` branch, only through `tools/factory-commit.mjs` (Section 5.7). It is not a category
   and implies none. `validateAuthority` rejects any other value; `factory-commit.mjs` refuses a commit on
   `factory/<effort>` whose authority file lacks it.
+- **The integrator's factory-branch merge right is stated too.** The json block carries `"factory_merge":
+  {"integrator": {"branches": ["factory/*"], "except": ["factory/install"], "paths": [".factory/"]}}`: the
+  integrator may merge a `factory/*` branch into the gate (D) only if it changes nothing but `.factory/`, and
+  never `factory/install` (the installed launcher, M: Patrick merges it, Section 5.8). `validateAuthority` (code
+  and schema) rejects any other value; the key is optional, so older files still validate.
 - **More authority means a new launch prompt, not a message**: resume the session as a copy with the new grant, or
   Patrick attaches and approves directly.
 - **Anything not granted goes to Patrick**, through the orchestrator or by direct attach.
@@ -255,6 +262,7 @@ The first step whenever the factory is applied to a repo, and again when a growt
   (`{{factory_wt}}` in briefs), except `factory-commit.mjs` and `adopt.mjs`, which take the main checkout.
 - The **integrator may merge a `factory/*` branch into the gate** (category D, like any green branch), if it
   changes only `.factory/` paths; it never resolves a conflict inside `.factory/` (that is M): it reports it.
+  `factory/install` is excluded: only Patrick merges it (Section 5.8).
 - A factory branch reaches main **only by Patrick's main merge** (K).
 - **Concurrent efforts on one repo** take turns through the exclusive machine-wide lease `factory-config:<repo>`
   (the `tools/leases.mjs` ledger in FACTORY_HOME). Before writing a profile version or a decisions line, the writer
@@ -271,6 +279,38 @@ The first step whenever the factory is applied to a repo, and again when a growt
   Without it they fail closed: `LEASE_NOT_HELD`, nothing written. `commit --push` releases it after the push;
   `unlock` releases it when nothing was written. Lock, sync, refusals, commits and unlocks are logged to
   `<FACTORY_HOME>\machine\factory-config.log.jsonl` (the lease itself in `leases.log.jsonl`).
+
+### 5.8 The installed launcher: `factory/install`, merged only by Patrick
+
+Patrick decided (2026-12-03) that a product repo gets a thin launcher in `<repo>\.claude\`, while tools, briefs
+and skills still run from the factory (nothing vendored).
+
+- `tools/install.mjs <repo> [--with-heartbeat] [--push]` writes `.claude/skills/orchestrate/SKILL.md`, rendered
+  from `templates/orchestrate/SKILL.md`: a person-invoked skill (`disable-model-invocation: true`) that asks
+  Patrick for the effort's README and per-effort grants and drives `tools/start-effort.mjs` (first `--print`,
+  then the launch on his go). The skill records the factory's location (`FACTORY_DIR` if set at install time,
+  else the installing factory's folder); `FACTORY_DIR` at run time overrides it, so it works from any path.
+- `--with-heartbeat` merges the PostToolUse hook running `tools/heartbeat.mjs` into `.claude/settings.json`:
+  parsed and merged, every existing key and hook kept, a factory heartbeat hook already there updated in place
+  (never doubled). Invalid JSON is refused, nothing written.
+- These files are the **repo's rules (M)**. They are committed only on branch `factory/install`, in its own
+  worktree `<FACTORY_HOME>\efforts\<repo>\install\factory-wt` (started from main by default, `--no-track`), by
+  `factory-commit.mjs commit-install` (install mode). Its allowlist is exactly `.claude/skills/orchestrate/**`
+  and `.claude/settings.json`; anything else staged or dirty in that worktree (another `.claude` file,
+  anything in `.factory/`) refuses, nothing committed. Every other guard is as in 5.7: `factory/*` only, never
+  main or the default branch, push only by explicit refspec, no upstream. The `.factory` mode, `lock` and the
+  config lease refuse `factory/install`, so no `.factory` change can travel on it.
+- **Patrick merges `factory/install` himself.** The integrator's factory-branch right (authority json
+  `factory_merge`: `factory/*`, `.factory/` only, except `factory/install`) excludes it; handed it, the
+  integrator reports a need. The main checkout's working tree is never touched.
+- Idempotent: a re-run with no change commits nothing (and pushes nothing new). A newer factory version (or a
+  moved factory) rewrites the files and prints the commit's diff.
+- `tools/start-effort.mjs <repo> --effort <e> --grants-file <f> --readme <f> [--print]` is the "start an effort"
+  steps as one script: adoption check (the factory branch's start holds a profile, else `NOT_ADOPTED`), effort
+  folder, factory worktree, authority (K, L, M refused; the orchestrator holds none; reused when the grants are
+  unchanged, else the next version), orchestrator brief, `.parent`, `state.md`, trust check (fails closed) and
+  `claude --bg` from the main checkout. `--print` does everything except the launch and prints the command.
+  The dry run reuses its pieces.
 
 ## 6. Trust
 
@@ -611,6 +651,7 @@ notification. The script never registers itself; it carries a commented `Registe
     issues\<item>\README.md, state.md, decisions.jsonl    coordinator files (and the item's text if it has no forge issue)
     factory-wt\                              git worktree of branch factory/<effort>: the .factory in force
   efforts\<repo>\adopt\factory-wt\           git worktree of branch factory/adopt (adoption)
+  efforts\<repo>\install\factory-wt\         git worktree of branch factory/install (the launcher; Patrick merges it)
 
 <repo>\.factory\                             (the living factory, in the working repo's git; category M;
                                               committed only on factory/* branches, reaches main only by Patrick)
@@ -618,12 +659,17 @@ notification. The script never registers itself; it carries a commented `Registe
   versions.json                              hashes of every version
   decisions.jsonl                            Patrick's answers to tuning and growth questions
 
+<repo>\.claude\                              (only what tools/install.mjs writes, on factory/install; category M)
+  skills\orchestrate\SKILL.md                the thin launcher: drives the factory's start-effort.mjs
+  settings.json                              only with --with-heartbeat: the heartbeat hook, merged in
+
 C:\factory\                                  (the factory repo, in git, reviewed)
   categories\base.md                         the base categories
   briefs\*.md                                brief templates per role
   skills\*\SKILL.md                          tune-categories and the orchestrated-mode pipeline skills
+  templates\orchestrate\SKILL.md             the launcher skill install.mjs renders into a repo
   tools\status.mjs, heartbeat.mjs, leases.mjs, decisions.mjs, profile.mjs, adopt.mjs, scan.mjs, growth.mjs,
-       factory-commit.mjs, watchdog.ps1, dry-run.mjs
+       factory-commit.mjs, start-effort.mjs, install.mjs, watchdog.ps1, dry-run.mjs
   schemas\                                   JSON Schemas
 ```
 
@@ -637,7 +683,9 @@ When an effort closes, its folder is archived outside git and only a summary is 
   it reaches main when Patrick merges main.
 - The working repo's CLAUDE.md, if it has rules such as "sessions never talk to each other" or "never start a
   pipeline skill yourself": an exception for orchestrated sessions.
-- The heartbeat hook (`tools/heartbeat.mjs`) in the repo's `.claude/settings.json`, if Patrick wants heartbeats.
+- Optionally, the launcher: `.claude/skills/orchestrate/SKILL.md` and, with `--with-heartbeat`, the heartbeat hook
+  (`tools/heartbeat.mjs`) merged into `.claude/settings.json`, from `tools/install.mjs` on branch
+  `factory/install`, which only Patrick merges (Section 5.8).
 
 **Setup**
 - Folders sessions launch in must be trusted once: run `claude` there and accept the prompt (T1). Worktrees inherit
@@ -676,6 +724,10 @@ When an effort closes, its folder is archived outside git and only a summary is 
   - *Dry-run seeding commit:* the dry run's single commit of the sample product to main, in its throwaway sample
     repo, is accepted. It is not a path for product repos: nothing in the factory commits to main there.
 
+- **Installed launcher:** a thin `orchestrate` skill (and optionally the heartbeat hook) goes into
+  `<repo>\.claude\`; tools, briefs and skills still run from the factory. It travels on `factory/install`, which
+  only Patrick merges; the integrator's `factory/*` right excludes it (Section 5.8).
+
 ## 16. Open items
 
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
@@ -692,6 +744,8 @@ When an effort closes, its folder is archived outside git and only a summary is 
 | Purpose | Command |
 |---|---|
 | Adopt a repo | `node C:\factory\tools\adopt.mjs <repo>`, then the `tune-categories` skill |
+| Install the launcher | `node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push` (branch `factory/install`; Patrick merges it) |
+| Start an effort | `/orchestrate <effort>` in the repo, or `node C:\factory\tools\start-effort.mjs <repo> --effort <e> --grants-file <f> --readme <f> [--print]` |
 | Start a session | `claude --bg --name <n> --worktree <w> --model <m> --effort <e> --add-dir <effort dir> --permission-mode auto "<launch prompt>"` |
 | List sessions (scripts) | `claude agents --json` (add `--all` for stopped ones) |
 | Watch or answer one | `claude attach <name>`; **←** back to the agent view, **Ctrl+Z** back to the shell; the session keeps running |

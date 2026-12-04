@@ -17,6 +17,9 @@ repo; it is not part of any product. Windows 10 first, Node 24, no dependencies,
   may merge them into the gate; they reach main only by Patrick's main merge. No factory path touches main.
   Efforts on one repo write `.factory` in turn, under the machine-wide lease `factory-config:<repo>`
   (`factory-commit.mjs lock`), and only the orchestrator holds the commit right its authority file states.
+- A repo may carry a thin **launcher**: the `orchestrate` skill in `<repo>\.claude\` (and optionally the heartbeat
+  hook), installed by `tools/install.mjs` on branch `factory/install`, which only Patrick merges (the integrator's
+  `factory/*` right excludes it). It calls the factory's scripts; nothing of the factory is vendored.
 
 ## Layout
 
@@ -25,7 +28,8 @@ repo; it is not part of any product. Windows 10 first, Node 24, no dependencies,
 | `categories/base.md` | the base categories A-N |
 | `briefs/` | launch-brief templates: `core.md` plus one per role |
 | `skills/` | `tune-categories`, and orchestrated-mode `write-spec`, `decompose`, `write-plan`, `worker-session` |
-| `tools/` | `status`, `heartbeat`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
+| `templates/orchestrate/SKILL.md` | the launcher skill `install.mjs` renders into a repo's `.claude/skills/orchestrate/` |
+| `tools/` | `status`, `heartbeat`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
 | `schemas/` | JSON Schemas for status, profile, authority, decision, lease |
 
 Run-time state lives outside git under `FACTORY_HOME` (env var, default `C:\factory-home`): the machine-wide lease
@@ -47,26 +51,48 @@ worktree `factory-wt\` (branch `factory/<effort>`): the `.factory` in force duri
    pushed. The repo's main checkout is untouched. The integrator may merge `factory/adopt` into the gate;
    Patrick's main merge takes it to main.
 
+## Install the launcher (optional)
+
+After adoption, Patrick can put a thin launcher into the repo, so an effort starts from inside it:
+
+```
+node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push
+```
+
+- It writes `.claude/skills/orchestrate/SKILL.md` (the `orchestrate` skill, person-invoked) and, with
+  `--with-heartbeat`, merges the PostToolUse heartbeat hook (`tools/heartbeat.mjs`) into `.claude/settings.json`,
+  keeping every existing key and hook.
+- The skill records where the factory is (`FACTORY_DIR` if set, else this folder); `FACTORY_DIR` at run time
+  overrides it. Tools, briefs and skills still run from the factory.
+- These files are the repo's rules (M): they are committed only on branch `factory/install` (from main, `--base`
+  to change; worktree `%FACTORY_HOME%\efforts\<repo>\install\factory-wt`) by `factory-commit.mjs commit-install`,
+  whose allowlist is exactly those two paths; anything else changed there refuses. `--push` pushes that branch
+  only. The main checkout is untouched. **Patrick merges `factory/install` himself**; the integrator never does.
+- Re-running with nothing new commits nothing; a newer factory version updates the skill and prints the diff.
+
 ## Start an effort
 
-1. Create `%FACTORY_HOME%\efforts\<repo>\<effort>\` with a `README.md`: goal, scope, the items and their
-   dependencies, any effort rules (e.g. which roles get which categories, concurrency).
-   Create the effort's factory worktree (branch `factory/<effort>` from the gate, which must already hold the
-   adopted `.factory`; otherwise pass `--base factory/adopt`):
-   `node C:\factory\tools\factory-commit.mjs ensure <repo> --name <effort>`. It prints the worktree path
-   (`<effort dir>\factory-wt`); the profile, decisions and authority for the effort come from there.
-2. Render the effort's authority file from the current profile plus Patrick's grants (K, L and M are refused):
-   `node C:\factory\tools\profile.mjs render-authority <effort dir>\factory-wt --effort <effort> --grants "{\"integrator\":[\"A\",\"C\",\"D\"],\"task_worker\":[\"A\",\"B\"]}" --write <effort dir>`
-   (from Git Bash, single-quote the JSON instead). Patrick approves it; it is never edited, only superseded.
-3. Render the orchestrator brief from `briefs/orchestrator.md` (with `briefs/core.md` in place of the core
-   placeholder; placeholders are listed in docs/design.md Section 9.4) into `<effort dir>\briefs\<name>.md`, and
-   start `state.md` with the lines `orchestrator_name: <name>` and `orchestrator_id: pending`.
-4. Launch it from the repo folder, with no quotes inside the prompt:
-   `claude --bg --name <name> --model opus --effort high --add-dir <effort dir> --permission-mode auto "You are orchestrator <name> for effort <effort> on repo <repo>, started by Patrick. The approved authority file <file> grants you no categories: you manage only. Read your brief at <brief> and follow it."`
-5. Optional: register the watchdog (`tools\watchdog.ps1`; a commented `Register-ScheduledTask` example is at its
+With the launcher installed and merged: in a Claude Code session in the repo, run `/orchestrate <effort>`. It asks
+Patrick for the goal, items and per-effort grants, shows the authority file and launch command, and launches the
+orchestrator on his go. Without it, the same steps by hand:
+
+1. Write the effort's README (goal, scope, the items and their dependencies, any effort rules: which roles get
+   which categories, concurrency) and the grants as JSON, e.g. `{"integrator":["A","C","D"],"task_worker":["A","B"]}`
+   (K, L and M are refused; the orchestrator holds none).
+2. Prepare and look:
+   `node C:\factory\tools\start-effort.mjs <repo> --effort <effort> --readme <file> --grants-file <file> --print`.
+   It checks the repo is adopted (the gate, or `--base factory/adopt` while adoption isn't merged, must hold a
+   profile), creates `%FACTORY_HOME%\efforts\<repo>\<effort>\` and its factory worktree (`factory/<effort>`),
+   renders `authority-v1.md`, the orchestrator brief (`briefs\<effort>-orch.md`), the `.parent` file and
+   `state.md`, and prints the launch command. Patrick approves the authority file; it is never edited, only
+   superseded (different grants before the launch write the next version).
+3. Launch: the same command without `--print`. It checks the repo folder is trusted (fails closed), runs
+   `claude --bg --name <effort>-orch --model opus --effort high --add-dir <effort dir> ... "<launch prompt>"` from
+   the main checkout (brief as a file, no quotes inside the prompt), and records the id in `state.md`.
+4. Optional: register the watchdog (`tools\watchdog.ps1`; a commented `Register-ScheduledTask` example is at its
    top). Watch with `claude attach <name>` (left arrow: agent view, Ctrl+Z: shell).
 
-`tools/dry-run.mjs` does all of this for the sample repo and is a working example.
+`tools/dry-run.mjs` does the same for the sample repo (reusing `start-effort.mjs`) and is a working example.
 
 ## Test
 
