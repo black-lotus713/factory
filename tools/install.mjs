@@ -8,9 +8,11 @@
 //                                         which drives tools/start-effort.mjs from the factory. It records where
 //                                         the factory is (FACTORY_DIR if set, else this script's factory folder);
 //                                         FACTORY_DIR at run time overrides it. Nothing of the factory is vendored.
-//   .claude/settings.json                 only with --with-heartbeat: the PostToolUse hook running
-//                                         tools/heartbeat.mjs, merged in (existing keys and hooks are kept;
-//                                         an existing factory heartbeat hook is updated in place, never doubled).
+//   .claude/settings.json                 only with --with-heartbeat: the heartbeat hooks, merged in: PostToolUse
+//                                         runs tools/heartbeat.mjs, UserPromptSubmit runs it with --turn-start
+//                                         (the turn-start marker). Both only write the heartbeat file; they never
+//                                         message anyone (D48). Existing keys and hooks are kept; an existing
+//                                         factory heartbeat hook is updated in place, never doubled.
 // These files are the repo's rules (category M). They are committed only on branch factory/install, in its own
 // worktree <FACTORY_HOME>\efforts\<repo>\install\factory-wt (created from the base, default main, no upstream),
 // through tools/factory-commit.mjs's install mode (allowlist: exactly those two paths; nothing in .factory/).
@@ -46,10 +48,16 @@ export function renderSkill({ factory = factoryDir() } = {}) {
 /** The heartbeat hook command (forward slashes and quotes: works in Git Bash, cmd and PowerShell). */
 export const heartbeatCommand = (factory = factoryDir()) => `node "${posix(path.join(factory, 'tools', 'heartbeat.mjs'))}"`;
 
+/** The hooks --with-heartbeat installs: event -> command. Both only write the heartbeat file (D48). */
+export const heartbeatHooks = (factory = factoryDir()) => ({
+  PostToolUse: heartbeatCommand(factory),
+  UserPromptSubmit: `${heartbeatCommand(factory)} --turn-start`,
+});
+
 /**
- * Merge the PostToolUse heartbeat hook into settings (an object, or the file's text). Every existing key and hook
- * is kept; a hook already running a factory heartbeat.mjs is pointed at this factory (never added twice).
- * Returns { settings, changed }.
+ * Merge the heartbeat hooks (PostToolUse, and the UserPromptSubmit turn-start marker) into settings (an object, or
+ * the file's text). Every existing key and hook is kept; per event, a hook already running a factory heartbeat.mjs
+ * is pointed at this factory's command for that event (never added twice). Idempotent. Returns { settings, changed }.
  */
 export function mergeHeartbeat(existing, { factory = factoryDir() } = {}) {
   let settings = existing ?? {};
@@ -62,19 +70,24 @@ export function mergeHeartbeat(existing, { factory = factoryDir() } = {}) {
   const out = structuredClone(settings);
   if (out.hooks === undefined) out.hooks = {};
   if (!out.hooks || typeof out.hooks !== 'object' || Array.isArray(out.hooks)) throw codedError('BAD_SETTINGS', `${SETTINGS_PATH}: "hooks" is not an object`);
-  if (out.hooks.PostToolUse === undefined) out.hooks.PostToolUse = [];
-  if (!Array.isArray(out.hooks.PostToolUse)) throw codedError('BAD_SETTINGS', `${SETTINGS_PATH}: "hooks.PostToolUse" is not a list`);
-  const command = heartbeatCommand(factory);
-  let found = false;
-  for (const group of out.hooks.PostToolUse) {
-    for (const h of Array.isArray(group?.hooks) ? group.hooks : []) {
-      if (h && typeof h.command === 'string' && HEARTBEAT_RE.test(h.command)) {
-        found = true;
-        if (h.command !== command) h.command = command;
+  const wanted = Object.entries(heartbeatHooks(factory));
+  for (const [event] of wanted) {
+    if (out.hooks[event] !== undefined && !Array.isArray(out.hooks[event])) throw codedError('BAD_SETTINGS', `${SETTINGS_PATH}: "hooks.${event}" is not a list`);
+  }
+  for (const [event, command] of wanted) {
+    if (out.hooks[event] === undefined) out.hooks[event] = [];
+    let found = false;
+    for (const group of out.hooks[event]) {
+      for (const h of Array.isArray(group?.hooks) ? group.hooks : []) {
+        if (h && typeof h.command === 'string' && HEARTBEAT_RE.test(h.command)) {
+          found = true;
+          if (h.command !== command) h.command = command;
+        }
       }
     }
+    // UserPromptSubmit takes no matcher; PostToolUse matches every tool.
+    if (!found) out.hooks[event].push(event === 'PostToolUse' ? { matcher: '*', hooks: [{ type: 'command', command }] } : { hooks: [{ type: 'command', command }] });
   }
-  if (!found) out.hooks.PostToolUse.push({ matcher: '*', hooks: [{ type: 'command', command }] });
   return { settings: out, changed: JSON.stringify(out) !== JSON.stringify(settings) };
 }
 
@@ -145,8 +158,8 @@ function installLocked(repo, { withHeartbeat = false, push = false, base = 'main
 // A function, not a constant: start-effort.mjs imports this module (and it imports start-effort), so nothing here
 // may call factoryDir() while the modules load.
 const usage = () => `usage: install.mjs <repo> [--with-heartbeat] [--push] [--base main] [--remote origin] [--home H] [--holder S]
-  Writes .claude/skills/orchestrate/SKILL.md (and, with --with-heartbeat, merges the heartbeat hook into
-  .claude/settings.json) on branch factory/install in its own worktree, commits only those paths, and with
+  Writes .claude/skills/orchestrate/SKILL.md (and, with --with-heartbeat, merges the heartbeat hooks, PostToolUse
+  and the UserPromptSubmit turn-start marker, into .claude/settings.json) on branch factory/install in its own worktree, commits only those paths, and with
   --push pushes factory/install. The main checkout is untouched. Patrick merges factory/install himself.
   Factory location recorded in the skill: FACTORY_DIR if set, else ${factoryDir()}.
   Holds the exclusive lease factory-install:<repo> for the run (holder --holder, FACTORY_SESSION, else install-<pid>).`;

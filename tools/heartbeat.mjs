@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// Heartbeat hook. Register as a PostToolUse hook (and optionally UserPromptSubmit, which
-// marks the start of a turn). Reads the hook JSON on stdin and writes
+// Heartbeat hook. Registered (tools/install.mjs --with-heartbeat) as a PostToolUse hook and as a
+// UserPromptSubmit hook with --turn-start (marks the start of a turn). Reads the hook JSON on stdin and writes
 // <FACTORY_STATUS_DIR>/<FACTORY_SESSION>.heartbeat.json = { updated, last_tool, turn_started }
 // atomically. It records what the session last did; liveness comes from `claude agents --json`.
+// Fixed rule (D48): a heartbeat never sends a message and never touches the status snapshot. Parents read
+// heartbeat files only in restart and lease reconcile, never as a trigger.
 // It must never fail the tool call: every path exits 0, and it writes nothing when the env
 // vars are missing (a session not launched by the factory).
 import path from 'node:path';
