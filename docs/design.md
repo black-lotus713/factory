@@ -575,15 +575,17 @@ When an effort closes, its folder is archived outside git and only a summary is 
 - Remote Control on for the orchestrator, so escalations reach Patrick's phone (not yet proven, Section 16).
 - The watchdog scheduled task, registered by Patrick per effort.
 
+## 16a. Decided by Patrick (2026-12-03)
+
+- **Base-text actions:** the generic actions the base text names (push own branch, gate merge, routine forge
+  writes) count as mapped by the base text (Section 5.4); profiles need not bind them.
+- **Category J (promote to staging):** Patrick-only by default; not granted to sessions.
+- **Growth versions:** Patrick approving an answer approves the profile and authority versions rendered from it;
+  the orchestrator writes them with no second approval step.
+- **Category N (staging writes):** granted per effort in the authority file.
+
 ## 16. Open items
 
-- **Category J (promote to staging):** Patrick by default, as in the original design. SPEC lets a profile bind a
-  deploy to J; whether an authority file may grant J to a session per effort is Patrick's call.
-- **Category N (staging writes):** proposed as granted per effort; Patrick to confirm.
-- **Base-text actions vs bindings:** whether the generic actions the base text names (push own branch, gate merge,
-  routine forge writes) need explicit profile bindings, or count as mapped by the base text (Section 5.4).
-- **Who writes new profile and authority versions in growth:** SPEC's growth flow has the orchestrator bump the
-  profile and render the authority from Patrick's recorded answer; profiles and authority files are category M.
 - **Committing `.factory\` changes:** they live in the working repo's git; committing them to main is K.
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.
