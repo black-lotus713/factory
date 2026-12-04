@@ -44,3 +44,27 @@ The next profile = current profile + settled K/M entries (always win) + local A 
 
 ## D15: Growth only adds entries; effort-scoped bindings carry `effort`
 handleUnmapped never edits role_grants, authority files or existing entries. An allow writes a binding and returns needsNewAuthority: true (the profile version changed; `grantMissing` says whether the session also lacks the category). An effort-scoped allow adds `effort: <name>` to the binding; `growth.classifyFor` ignores bindings of other efforts (plain `profile.classify` does not). No clear answer => `resolution: 'hold', pending: true`, nothing written.
+
+## D16: Brief templates = briefs/core.md + one file per role, `{{core}}` include
+Each role template pulls in the shared core with `{{core}}`, rendered first; every other `{{name}}` is a plain placeholder (list in docs/design.md 9.4). A missing value is an error in dry-run's renderer, so templates and renderer can't drift silently.
+
+## D17: state.md's first two lines carry the orchestrator's name and id
+`orchestrator_name:` / `orchestrator_id:` lines, kept current by the orchestrator (dry-run sets the first id), are what tools/watchdog.ps1 reads. Watchdog's own record (restarts, notifications sent) is `<effort>\watchdog.json`; deleting it re-arms the one restart.
+
+## D18: Watchdog notifies by Windows toast, falling back to msg.exe, always logging
+PowerShell 5.1 WinRT toast under the PowerShell app id; msg.exe if the toast fails (absent on Windows 10 Home); every notice also goes to `<effort>\watchdog.log`. One notice per (orchestrator id, reason).
+
+## D19: Sessions get the effort folder via --add-dir; the factory is referenced by path
+Launch commands add `--add-dir <effort dir>` (placed before another flag, since it is variadic) so status files and briefs outside the worktree are writable. Skills and briefs are read from C:\factory by absolute path; nothing is installed into the working repo.
+
+## D20: Work items without a forge issue live in the effort folder
+`<effort>\issues\<item>\issue.md` holds the item text (the dry run's items have no GitHub issue); specs still go to `specs/<item>/` in the working repo, as the factory's write-spec skill says.
+
+## D21: Dry run: no coordinators or spec sessions; orchestrator parents two Sonnet workers
+To keep cost down, the dry-run effort README says the items are trivial: the orchestrator launches task workers (Sonnet, roles task_worker A,B) and one integrator (Sonnet, A,C,D) directly; the item text is the plan. Restart launches a replacement under a new name (`dryrun-orch-2`) so the `.parent` rewrite path is exercised.
+
+## D22: Dry-run trust check reads ~/.claude.json, fails closed
+Trusted = `projects[<dir or ancestor>].hasTrustDialogAccepted === true` (case-insensitive, slash-normalised). Unknown or false => print "run claude there once" and exit 2; a "not trusted" launch error is caught as well. Only those two fields are read.
+
+## D23: Dry run sets a local git identity only if none is configured
+In the throwaway sample repo only (`factory dry-run <dry-run@factory.invalid>`), so session commits can't fail there; nothing global is touched.
