@@ -13,7 +13,8 @@
 //   - anything is already staged outside `.factory/`;
 //   - after staging with the explicit pathspec `-- .factory`, anything staged is outside `.factory/`;
 //   - the holder doesn't hold factory-config:<repo>, or the branch lacks the gate's `.factory/` changes;
-//   - on factory/<effort>, the effort's authority file doesn't state factory_commit: ["orchestrator"].
+//   - on factory/<effort>, the effort's newest authority version isn't approved or doesn't state
+//     factory_commit: ["orchestrator"] (an unapproved file grants nothing, D53).
 // Push (only with --push) uses the explicit refspec refs/heads/factory/<name>:refs/heads/factory/<name>,
 // never a bare `git push`, never --force, and refuses a target that is main, master or the default branch.
 //
@@ -24,7 +25,9 @@
 // `commit --push` releases it after the push; `unlock` releases it when nothing was written.
 //
 // Authority (D35): a commit on factory/<effort> needs the effort's authority file (<effort dir>, the worktree's
-// parent) to state `factory_commit: ["orchestrator"]`. factory/adopt (Patrick's tuning step) has no effort authority.
+// parent) to state `factory_commit: ["orchestrator"]`, and that newest version must be approved (approved_by/approved_at,
+// D41/D53): an unapproved authority file grants nothing, this right included. factory/adopt (Patrick's tuning step)
+// has no effort authority.
 //
 // Install mode (D37): the launcher that tools/install.mjs writes into a repo's `.claude/` is the repo's rules (M),
 // not `.factory`. It is committed only on `factory/install`, in its own worktree, by `commit-install`, whose path
@@ -296,7 +299,10 @@ export async function releaseConfigLease(wt, { holder, home } = {}) {
   return { resource: configResource(repo), holder: who, released: r.released };
 }
 
-/** The effort's authority must state factory_commit: ["orchestrator"] (D35). factory/adopt has no effort authority. */
+/**
+ * The effort's newest authority version must be approved and state factory_commit: ["orchestrator"] (D35, D53).
+ * factory/adopt has no effort authority.
+ */
 export function assertFactoryCommitRight(branch, effortDir) {
   if (branch === `${BRANCH_PREFIX}adopt`) return null;
   let auth;
@@ -306,6 +312,9 @@ export function assertFactoryCommitRight(branch, effortDir) {
     throw codedError('NO_FACTORY_COMMIT_RIGHT', `authority in ${effortDir} is unreadable (${err.code || err.message}): nothing committed`);
   }
   if (!auth) throw codedError('NO_FACTORY_COMMIT_RIGHT', `no authority file in ${effortDir}: nothing on ${branch} is committed without one`);
+  if (!auth.approved) {
+    throw codedError('NO_FACTORY_COMMIT_RIGHT', `${auth.path} is not approved (no approved_by/approved_at): an unapproved authority grants nothing, factory_commit included; nothing committed`);
+  }
   if (!hasFactoryCommitRight(auth.data)) {
     throw codedError('NO_FACTORY_COMMIT_RIGHT', `${auth.path} does not state factory_commit: ["orchestrator"]: nothing committed`);
   }
@@ -459,7 +468,7 @@ const USAGE = `usage:
   factory-commit.mjs unlock <repo> --name N --holder S [--home H]
         release the lease (when nothing was written, or after holding for Patrick)
   factory-commit.mjs commit <repo> --name N --holder S [-m "message"] [--push] [--base gate] [--remote origin] [--home H]
-        needs the lease (and, for an effort, factory_commit: ["orchestrator"] in its authority file);
+        needs the lease (and, for an effort, an approved newest authority version stating factory_commit: ["orchestrator"]);
         stage .factory only (git add -A -- .factory) in that worktree and commit it on factory/N;
         --push pushes refs/heads/factory/N to the same name on the remote, never main, then releases the lease
   factory-commit.mjs commit-install <repo> [-m "message"] [--push] [--base main] [--remote origin] [--home H]
