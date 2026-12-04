@@ -290,7 +290,7 @@ async function launchOrchestrator(orchName, replaces) {
   log(`launching: claude ${args.slice(0, -1).join(' ')} "<launch prompt>"`);
   const r = claude(args, { cwd: REPO });
   const out = `${r.out}\n${r.err}`;
-  if (/not trusted/i.test(out)) die(trustInstructions(), 2);
+  if (/not trusted/i.test(out)) die(`claude said (exit ${r.code}):\n${out.trim()}\n\n${trustInstructions()}`, 2);
   const id = launchedId(out);
   if (r.code !== 0 || !id) die(`launch failed (exit ${r.code}):\n${out}`);
   const runInfo = readJson(RUN_FILE, { orchestrators: [] });
