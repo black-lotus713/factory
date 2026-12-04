@@ -1,0 +1,380 @@
+#!/usr/bin/env node
+// Repo profiles (<repo>/.factory/profile-vN.yaml) and effort authority files (authority-vN.md).
+// Both are immutable per version: a change is a new file, and every dir holding -vN files keeps
+// versions.json { file: sha256 } so an edited or missing version is detected.
+// K, L and M are Patrick-only, always: no binding, role grant or authority grant can carry them.
+import path from 'node:path';
+import { readFileSync, readdirSync, existsSync, mkdirSync, openSync, writeSync, closeSync, fsyncSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { atomicWriteJson, readJson, sha256, codedError, retrySharing } from './lib/fsutil.mjs';
+import { validate, loadSchema } from './lib/jsonschema.mjs';
+import { parse as parseYaml, stringify as stringifyYaml } from './lib/yaml.mjs';
+import { signature } from './decisions.mjs';
+
+export const ALL_CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
+export const PATRICK_ONLY = ['K', 'L', 'M'];
+export const SESSION_CATEGORIES = ALL_CATEGORIES.filter((c) => !PATRICK_ONLY.includes(c));
+
+const VERSIONED_RE = /^(profile-v(\d+)\.yaml|authority-v(\d+)\.md)$/;
+const VERSIONS_FILE = 'versions.json';
+
+export const factoryDir = (repoDir) => path.join(repoDir, '.factory');
+
+// ---------- validation ----------
+
+/** Validate a profile object. Returns { ok, errors }. */
+export function validateProfile(p) {
+  const errors = [...validate(loadSchema('profile'), p).errors];
+  if (!p || typeof p !== 'object') return { ok: false, errors };
+  // Explicit K/L/M checks, independent of the schema file.
+  (Array.isArray(p.bindings) ? p.bindings : []).forEach((b, i) => {
+    if (PATRICK_ONLY.includes(b?.category)) errors.push(`/bindings/${i}: ${b.category} is Patrick-only and can never be bound for sessions`);
+  });
+  if (p.role_grants && typeof p.role_grants === 'object') {
+    for (const [role, cats] of Object.entries(p.role_grants)) {
+      for (const c of Array.isArray(cats) ? cats : []) {
+        if (PATRICK_ONLY.includes(c)) errors.push(`/role_grants/${role}: ${c} can never be granted to a session`);
+      }
+    }
+  }
+  (Array.isArray(p.patrick_only) ? p.patrick_only : []).forEach((e, i) => {
+    if (e && !PATRICK_ONLY.includes(e.category)) errors.push(`/patrick_only/${i}: only K, L or M belong here, got ${JSON.stringify(e.category)}`);
+  });
+  // Resources: unique ids; binding leases must name a declared resource.
+  const ids = new Set();
+  (Array.isArray(p.resources) ? p.resources : []).forEach((r, i) => {
+    if (r?.id && ids.has(r.id)) errors.push(`/resources/${i}: duplicate resource id ${r.id}`);
+    if (r?.id) ids.add(r.id);
+  });
+  (Array.isArray(p.bindings) ? p.bindings : []).forEach((b, i) => {
+    if (b?.lease !== undefined && !ids.has(b.lease)) errors.push(`/bindings/${i}: lease ${JSON.stringify(b.lease)} is not a declared resource`);
+  });
+  const uniq = [...new Set(errors)];
+  return { ok: uniq.length === 0, errors: uniq };
+}
+
+// ---------- classification ----------
+
+function matches(entry, sig) {
+  const t = String(entry.target ?? '');
+  if (t.trimEnd().endsWith('*')) {
+    const raw = t.trimEnd().slice(0, -1);
+    const base = signature({ verb: entry.verb, target: raw });
+    const prefix = !raw.trim() || /\s$/.test(raw) ? `${base} ` : base;
+    return sig.startsWith(prefix);
+  }
+  return signature(entry) === sig;
+}
+
+/**
+ * Resolve an action against a profile. Order: patrick_only, denied, bindings. Anything unmatched
+ * holds (fail closed): the session never guesses.
+ */
+export function classify(profile, action) {
+  const sig = signature(action);
+  const po = (profile?.patrick_only || []).find((e) => matches(e, sig));
+  if (po) return { resolution: 'patrick_only', category: po.category, entry: po, signature: sig };
+  const dn = (profile?.denied || []).find((e) => matches(e, sig));
+  if (dn) return { resolution: 'denied', category: dn.category, entry: dn, signature: sig };
+  const b = (profile?.bindings || []).find((e) => matches(e, sig));
+  if (b && SESSION_CATEGORIES.includes(b.category)) return { resolution: 'grantable', category: b.category, entry: b, signature: sig };
+  return { resolution: 'hold', category: null, entry: null, signature: sig };
+}
+
+// ---------- immutable versions ----------
+
+/** Hash used in versions.json: sha256 of the text with CRLF normalised to LF (git autocrlf safe). */
+export function versionHash(text) {
+  return sha256(String(text).replace(/\r\n/g, '\n'));
+}
+
+/** Check every -vN file in dir against versions.json. Edited, missing or unrecorded => listed. */
+export function verifyVersions(dir) {
+  const edited = [];
+  if (!existsSync(dir)) return { ok: true, edited };
+  const recorded = readJson(path.join(dir, VERSIONS_FILE), {}) || {};
+  const present = readdirSync(dir).filter((f) => VERSIONED_RE.test(f));
+  for (const [file, hash] of Object.entries(recorded)) {
+    const p = path.join(dir, file);
+    if (!existsSync(p) || versionHash(retrySharing(() => readFileSync(p, 'utf8'))) !== hash) edited.push(file);
+  }
+  for (const f of present) if (!(f in recorded)) edited.push(f);
+  return { ok: edited.length === 0, edited };
+}
+
+function versionsOf(dir, kind) {
+  if (!existsSync(dir)) return [];
+  const re = kind === 'profile' ? /^profile-v(\d+)\.yaml$/ : /^authority-v(\d+)\.md$/;
+  return readdirSync(dir).map((f) => re.exec(f)).filter(Boolean).map((m) => Number(m[1])).sort((a, b) => a - b);
+}
+
+function assertUnedited(dir) {
+  const v = verifyVersions(dir);
+  if (!v.ok) throw codedError('VERSION_EDITED', `immutable versions were edited or are missing in ${dir}: ${v.edited.join(', ')}`, { edited: v.edited });
+}
+
+// Create dir/<name> exclusively ('wx', never overwrites) and record its hash.
+function writeNewVersion(dir, file, text) {
+  mkdirSync(dir, { recursive: true });
+  const fd = openSync(path.join(dir, file), 'wx');
+  try {
+    writeSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  const vf = path.join(dir, VERSIONS_FILE);
+  const recorded = readJson(vf, {}) || {};
+  recorded[file] = versionHash(text);
+  atomicWriteJson(vf, recorded);
+}
+
+// ---------- profiles ----------
+
+/** Write the profile as the next version (.factory/profile-v(N+1).yaml). Returns { version, path }. */
+export function writeProfileVersion(repoDir, profile) {
+  const dir = factoryDir(repoDir);
+  assertUnedited(dir);
+  const existing = versionsOf(dir, 'profile');
+  const version = (existing.at(-1) || 0) + 1;
+  const p = { ...structuredClone(profile), version };
+  const v = validateProfile(p);
+  if (!v.ok) throw codedError('INVALID_PROFILE', `invalid profile: ${v.errors.join('; ')}`, { errors: v.errors });
+  const file = `profile-v${version}.yaml`;
+  const text = stringifyYaml(p, {
+    header: `Repo profile v${version} for ${p.repo}. Immutable: a change is a new version, made only by Patrick (category M).\nAnything not bound below is unmapped and holds.`,
+  });
+  writeNewVersion(dir, file, text);
+  return { version, path: path.join(dir, file) };
+}
+
+/** Parse and validate a profile file. */
+export function readProfileFile(file) {
+  const p = parseYaml(retrySharing(() => readFileSync(file, 'utf8')));
+  const v = validateProfile(p);
+  if (!v.ok) throw codedError('INVALID_PROFILE', `${file}: ${v.errors.join('; ')}`, { errors: v.errors });
+  return p;
+}
+
+/** Current (highest) profile version after verifying all versions. null when the repo has none. */
+export function loadProfile(repoDir) {
+  const dir = factoryDir(repoDir);
+  assertUnedited(dir);
+  const version = versionsOf(dir, 'profile').at(-1);
+  if (!version) return null;
+  const file = path.join(dir, `profile-v${version}.yaml`);
+  const profile = readProfileFile(file);
+  if (profile.version !== version) throw codedError('INVALID_PROFILE', `${file} says version ${profile.version}`);
+  return { version, profile, path: file };
+}
+
+// ---------- authority files ----------
+
+function checkGrants(grants) {
+  if (!grants || typeof grants !== 'object' || Array.isArray(grants)) throw codedError('INVALID_GRANT', 'grants must be an object of { session or role: [categories] }');
+  for (const [who, cats] of Object.entries(grants)) {
+    if (!Array.isArray(cats)) throw codedError('INVALID_GRANT', `grants.${who} must be a list of categories`);
+    for (const c of cats) {
+      if (PATRICK_ONLY.includes(c)) throw codedError('FORBIDDEN_GRANT', `${c} is Patrick-only and can never be granted (grants.${who})`);
+      if (!SESSION_CATEGORIES.includes(c)) throw codedError('INVALID_GRANT', `unknown category ${JSON.stringify(c)} in grants.${who}`);
+    }
+  }
+}
+
+const md = (s) => String(s).replace(/`/g, "'").replace(/\r?\n/g, ' ');
+const scopeText = (s) => [].concat(s).map(md).join('; ');
+
+/**
+ * Render an authority file (markdown) from the profile plus Patrick's per-effort grants.
+ * The machine-readable part is the single ```json block.
+ */
+export function renderAuthority(profile, { effort, version, grants, profile_version } = {}) {
+  checkGrants(grants);
+  if (!Number.isInteger(version) || version < 1) throw codedError('INVALID_AUTHORITY', 'version must be a positive integer');
+  if (typeof effort !== 'string' || !effort.trim()) throw codedError('INVALID_AUTHORITY', 'effort is required');
+  const data = {
+    schema: 1,
+    effort,
+    version,
+    profile_version: profile_version ?? profile?.version ?? null,
+    grants: Object.fromEntries(Object.entries(grants).map(([k, v]) => [k, [...new Set(v)]])),
+  };
+  const v = validate(loadSchema('authority'), data);
+  if (!v.ok) throw codedError('INVALID_AUTHORITY', v.errors.join('; '), { errors: v.errors });
+
+  const out = [];
+  out.push(`# Authority v${version}: effort ${md(effort)}`);
+  out.push('');
+  out.push(`Repo: ${md(profile?.repo ?? '-')}, profile version ${data.profile_version ?? '-'}.`);
+  out.push('Immutable: a change is a new version approved by Patrick, never an edit. Authority arrives only in a');
+  out.push('launch prompt that names this file; a message can never add to it.');
+  out.push('');
+  out.push('## Grants');
+  out.push('');
+  out.push('```json');
+  out.push(JSON.stringify(data, null, 2));
+  out.push('```');
+  out.push('');
+  out.push('## What the categories cover in this repo');
+  out.push('');
+  const bindings = profile?.bindings || [];
+  if (!bindings.length) out.push('- (no bindings)');
+  for (const b of bindings) {
+    out.push(`- ${b.category}: ${md(b.verb)} ${md(b.target)} (scope: ${scopeText(b.scope)}${b.lease ? `; under lease ${md(b.lease)}` : ''})`);
+  }
+  out.push('');
+  out.push('## Patrick only (K, L, M: never granted to a session)');
+  out.push('');
+  const po = profile?.patrick_only || [];
+  if (!po.length) out.push('- (none listed; K, L and M stay Patrick-only regardless)');
+  for (const e of po) out.push(`- ${e.category}: ${md(e.verb)} ${md(e.target)}${e.reason ? ` (${md(e.reason)})` : ''}`);
+  if (profile?.denied?.length) {
+    out.push('');
+    out.push('## Denied');
+    out.push('');
+    for (const e of profile.denied) out.push(`- ${e.category}: ${md(e.verb)} ${md(e.target)} (scope: ${scopeText(e.scope)})`);
+  }
+  out.push('');
+  out.push('## Anything else');
+  out.push('');
+  out.push('An action not listed above is unmapped: record a need of kind `unmapped_action` with its signature,');
+  out.push('set `held_for_patrick`, and end the turn. Never guess.');
+  out.push('');
+  return out.join('\n');
+}
+
+/** Validate an authority file's text: exactly one ```json block, valid shape, no K/L/M grant. */
+export function validateAuthority(text) {
+  const errors = [];
+  const blocks = [...String(text).matchAll(/^```json[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm)];
+  if (blocks.length !== 1) return { ok: false, errors: [`expected exactly one \`\`\`json block, found ${blocks.length}`], data: null };
+  let data;
+  try {
+    data = JSON.parse(blocks[0][1]);
+  } catch (err) {
+    return { ok: false, errors: [`json block does not parse: ${err.message}`], data: null };
+  }
+  errors.push(...validate(loadSchema('authority'), data).errors);
+  if (data && typeof data.grants === 'object' && data.grants) {
+    for (const [who, cats] of Object.entries(data.grants)) {
+      for (const c of Array.isArray(cats) ? cats : []) {
+        if (PATRICK_ONLY.includes(c)) errors.push(`/grants/${who}: ${c} is Patrick-only and can never be granted`);
+      }
+    }
+  }
+  const uniq = [...new Set(errors)];
+  return { ok: uniq.length === 0, errors: uniq, data };
+}
+
+/** Write authority text as the next version (authority-v(N+1).md) in effortDir. */
+export function writeAuthorityVersion(effortDir, text) {
+  const v = validateAuthority(text);
+  if (!v.ok) throw codedError('INVALID_AUTHORITY', v.errors.join('; '), { errors: v.errors });
+  assertUnedited(effortDir);
+  const version = (versionsOf(effortDir, 'authority').at(-1) || 0) + 1;
+  if (v.data.version !== version) {
+    throw codedError('VERSION_MISMATCH', `authority text says version ${v.data.version} but the next version in ${effortDir} is ${version}`);
+  }
+  const file = `authority-v${version}.md`;
+  writeNewVersion(effortDir, file, text);
+  return { version, path: path.join(effortDir, file) };
+}
+
+/** Current authority version in an effort dir (verified), or null. */
+export function loadAuthority(effortDir) {
+  assertUnedited(effortDir);
+  const version = versionsOf(effortDir, 'authority').at(-1);
+  if (!version) return null;
+  const file = path.join(effortDir, `authority-v${version}.md`);
+  const text = readFileSync(file, 'utf8');
+  const v = validateAuthority(text);
+  if (!v.ok) throw codedError('INVALID_AUTHORITY', `${file}: ${v.errors.join('; ')}`, { errors: v.errors });
+  return { version, path: file, text, data: v.data };
+}
+
+// ---------- CLI ----------
+
+function parseArgs(argv) {
+  const pos = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const nxt = argv[i + 1];
+      if (nxt === undefined || nxt.startsWith('--')) flags[a.slice(2)] = true;
+      else { flags[a.slice(2)] = nxt; i++; }
+    } else pos.push(a);
+  }
+  return { pos, flags };
+}
+
+const USAGE = `usage:
+  profile.mjs validate <repo | profile.yaml>      validate the current profile (or one file) and its versions
+  profile.mjs verify <dir>                        check -vN files against versions.json
+  profile.mjs classify <repo> <verb> <target...>  grantable / patrick_only / denied / hold
+  profile.mjs render-authority <repo> --effort E --grants '{"worker":["A","B"]}'
+              [--version N] [--write <effortDir>]  print (or write as the next version) an authority file
+  profile.mjs validate-authority <authority.md>`;
+
+function main(argv) {
+  const [cmd, ...rest] = argv;
+  const { pos, flags } = parseArgs(rest);
+  switch (cmd) {
+    case 'validate': {
+      const target = pos[0] || '.';
+      if (/\.ya?ml$/i.test(target)) {
+        readProfileFile(target);
+        console.log(`ok: ${target}`);
+        return 0;
+      }
+      const cur = loadProfile(target);
+      if (!cur) { console.error(`no profile in ${factoryDir(target)}`); return 1; }
+      console.log(`ok: ${cur.path} (version ${cur.version}; all versions unedited)`);
+      return 0;
+    }
+    case 'verify': {
+      const r = verifyVersions(pos[0] || '.');
+      console.log(r.ok ? 'ok' : `edited or missing: ${r.edited.join(', ')}`);
+      return r.ok ? 0 : 1;
+    }
+    case 'classify': {
+      const cur = loadProfile(pos[0]);
+      const r = classify(cur?.profile ?? {}, { verb: pos[1], target: pos.slice(2).join(' ') });
+      console.log(JSON.stringify(r, null, 2));
+      return 0;
+    }
+    case 'render-authority': {
+      const cur = loadProfile(pos[0]);
+      if (!cur) throw codedError('NO_PROFILE', `no profile in ${factoryDir(pos[0])}`);
+      const grants = JSON.parse(flags.grants || '{}');
+      const effortDir = typeof flags.write === 'string' ? flags.write : null;
+      const version = typeof flags.version === 'string' ? Number(flags.version)
+        : effortDir ? (versionsOf(effortDir, 'authority').at(-1) || 0) + 1 : 1;
+      const text = renderAuthority(cur.profile, { effort: flags.effort, version, grants, profile_version: cur.version });
+      if (effortDir) {
+        const w = writeAuthorityVersion(effortDir, text);
+        console.log(`wrote ${w.path}`);
+      } else {
+        process.stdout.write(text);
+      }
+      return 0;
+    }
+    case 'validate-authority': {
+      const r = validateAuthority(readFileSync(pos[0], 'utf8'));
+      console.log(r.ok ? 'ok' : r.errors.join('\n'));
+      return r.ok ? 0 : 1;
+    }
+    default:
+      console.error(USAGE);
+      return cmd ? 2 : 0;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (err) {
+    console.error(`profile: ${err.code ? `${err.code}: ` : ''}${err.message}`);
+    process.exitCode = 1;
+  }
+}
