@@ -25,6 +25,13 @@
 //
 // Authority (D35): a commit on factory/<effort> needs the effort's authority file (<effort dir>, the worktree's
 // parent) to state `factory_commit: ["orchestrator"]`. factory/adopt (Patrick's tuning step) has no effort authority.
+//
+// Install mode (D37): the launcher that tools/install.mjs writes into a repo's `.claude/` is the repo's rules (M),
+// not `.factory`. It is committed only on `factory/install`, in its own worktree, by `commit-install`, whose path
+// allowlist is exactly `.claude/skills/orchestrate/**` and `.claude/settings.json` (nothing in `.factory/`). Every
+// other guard is the same (factory/* only, never main or the default branch, explicit refspec push, no upstream).
+// A dirty path outside the allowlist anywhere in that worktree refuses the commit. `commit` (the .factory mode)
+// refuses factory/install, and the integrator never merges it: Patrick does.
 import path from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -37,6 +44,11 @@ export const BRANCH_PREFIX = 'factory/';
 export const FACTORY_PATH = '.factory';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const PROTECTED = ['main', 'master'];
+/** The branch of the installed launcher (tools/install.mjs); merged only by Patrick. */
+export const INSTALL_BRANCH = 'factory/install';
+/** Install mode's allowlist: exactly these paths (a directory entry ends in '/', and covers everything below it). */
+export const INSTALL_PATHS = Object.freeze(['.claude/skills/orchestrate/', '.claude/settings.json']);
+export const inInstall = (p) => INSTALL_PATHS.some((a) => (a.endsWith('/') ? p.startsWith(a) : p === a));
 
 export const factoryHome = (home) => home || process.env.FACTORY_HOME || 'C:\\factory-home';
 
@@ -208,6 +220,12 @@ export function syncWithGate(wt, { base = 'gate', remote = 'origin' } = {}) {
   return { action: 'rebase', gate };
 }
 
+/** factory/install never carries .factory: no lease, no growth or adopt write, no .factory commit there. */
+function assertNotInstall(branch) {
+  if (branch === INSTALL_BRANCH) throw codedError('RESERVED_BRANCH', `${INSTALL_BRANCH} carries the installed launcher, never .factory: refused`);
+  return branch;
+}
+
 const holderOf = (holder) => (typeof holder === 'string' && holder.trim() ? holder.trim() : (process.env.FACTORY_SESSION || '').trim() || null);
 
 /**
@@ -219,7 +237,7 @@ export async function acquireConfigLease(wt, { holder, home, base = 'gate', remo
   wt = path.resolve(wt);
   const who = holderOf(holder);
   if (!who) throw codedError('NO_HOLDER', 'the factory-config lease needs a holder: --holder <session name> (or FACTORY_SESSION)');
-  const branch = assertFactoryBranch(wt, { remote });
+  const branch = assertNotInstall(assertFactoryBranch(wt, { remote }));
   const repo = repoNameOf(wt);
   const resource = configResource(repo);
   const effort = branch.slice(BRANCH_PREFIX.length);
@@ -250,7 +268,7 @@ export async function acquireConfigLease(wt, { holder, home, base = 'gate', remo
  */
 export async function assertConfigLease(wt, { holder, home, base = 'gate', remote = 'origin' } = {}) {
   wt = path.resolve(wt);
-  const branch = assertFactoryBranch(wt, { remote });
+  const branch = assertNotInstall(assertFactoryBranch(wt, { remote }));
   const who = holderOf(holder);
   const resource = configResource(repoNameOf(wt));
   const res = (await readLedger(home)).resources[resource];
@@ -300,6 +318,7 @@ export function assertFactoryCommitRight(branch, effortDir) {
 export async function commitFactory(wt, { message, push = false, remote = 'origin', base = 'gate', holder, home, effortDir } = {}) {
   wt = path.resolve(wt);
   const branch = assertFactoryBranch(wt, { remote });
+  if (branch === INSTALL_BRANCH) throw codedError('RESERVED_BRANCH', `${INSTALL_BRANCH} carries the installed launcher, not .factory: use commit-install`);
   assertFactoryCommitRight(branch, effortDir || path.dirname(wt));
   const lease = await assertConfigLease(wt, { holder, home, base, remote });
   const staged = () => zlist(git(wt, ['diff', '--cached', '--name-only', '-z']).out);
@@ -334,6 +353,65 @@ export async function commitFactory(wt, { message, push = false, remote = 'origi
   // Commit + push done: the next write (any effort) may take the lease. Without --push it stays held.
   const released = pushed ? (await releaseConfigLease(wt, { holder: lease.holder, home })).released : false;
   return { branch, worktree: wt, committed: !!commit, commit, files, pushed, lease: released ? 'released' : 'held' };
+}
+
+/** Paths with uncommitted changes (staged, unstaged or untracked) in a worktree. */
+function dirtyPaths(wt) {
+  // Not through git(): its output is trimmed, and porcelain's leading status column may be a space.
+  const r = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: wt, encoding: 'utf8', windowsHide: true });
+  if (r.error || r.status !== 0) throw codedError('GIT_FAILED', `git status failed in ${wt}: ${r.error?.message || r.stderr}`);
+  const parts = zlist(r.stdout);
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    const xy = parts[i].slice(0, 2);
+    out.push(parts[i].slice(3));
+    if (xy[0] === 'R' || xy[0] === 'C') out.push(parts[++i]); // rename/copy: the source path follows
+  }
+  return out;
+}
+
+/**
+ * Install mode (D37): commit the installed launcher on factory/install in its worktree. Only the allowlist
+ * (INSTALL_PATHS) is staged and committed; any staged or dirty path outside it refuses (nothing committed), and the
+ * commit's paths are checked again afterwards (undone if anything were outside). No .factory path ever. No change =>
+ * nothing committed. Push only with `push`, by explicit refspec, never main or the default branch.
+ * Returns { branch, worktree, committed, commit, files, pushed }.
+ */
+export function commitInstall(wt, { message, push = false, remote = 'origin' } = {}) {
+  wt = path.resolve(wt);
+  const branch = assertFactoryBranch(wt, { remote });
+  if (branch !== INSTALL_BRANCH) throw codedError('NOT_INSTALL_BRANCH', `${wt} is on ${branch}; the launcher is committed only on ${INSTALL_BRANCH}`);
+  const staged = () => zlist(git(wt, ['diff', '--cached', '--name-only', '-z']).out);
+  const stray = [...new Set([...staged(), ...dirtyPaths(wt)])].filter((p) => !inInstall(p));
+  if (stray.length) {
+    throw codedError('OUTSIDE_INSTALL', `changes outside the install allowlist (${INSTALL_PATHS.join(', ')}) in ${wt}: ${stray.join(', ')}; nothing committed`);
+  }
+  const specs = INSTALL_PATHS.map((p) => p.replace(/\/$/, '')).filter((p) => existsSync(path.join(wt, p))
+    || git(wt, ['ls-files', '--', p]).out);
+  if (specs.length) git(wt, ['add', '-A', '--', ...specs.map((p) => `:(literal)${p}`)]);
+  const files = staged();
+  const outside = files.filter((p) => !inInstall(p));
+  if (outside.length) {
+    if (specs.length) git(wt, ['reset', '-q', '--', ...specs.map((p) => `:(literal)${p}`)]);
+    throw codedError('OUTSIDE_INSTALL', `would commit paths outside the install allowlist: ${outside.join(', ')}; nothing committed`);
+  }
+  let commit = null;
+  if (files.length) {
+    git(wt, ['commit', '-q', '-m', message || 'factory: install the orchestrate launcher', '--', ...specs.map((p) => `:(literal)${p}`)]);
+    const changed = zlist(git(wt, ['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', '--root', 'HEAD']).out);
+    const bad = changed.filter((p) => !inInstall(p));
+    if (bad.length) {
+      git(wt, ['reset', '-q', '--soft', 'HEAD~1']);
+      throw codedError('OUTSIDE_INSTALL', `commit touched paths outside the install allowlist (${bad.join(', ')}); undone`);
+    }
+    commit = git(wt, ['rev-parse', 'HEAD']).out;
+  }
+  let pushed = null;
+  if (push) {
+    const remoteTip = git(wt, ['ls-remote', remote, `refs/heads/${branch}`], { allowFail: true }).out.split(/\s/)[0] || null;
+    if (remoteTip !== git(wt, ['rev-parse', 'HEAD']).out) pushed = pushFactory(wt, { remote });
+  }
+  return { branch, worktree: wt, committed: !!commit, commit, files, pushed };
 }
 
 /** Push the worktree's factory branch to the same name on the remote. Explicit refspec, no force. */
@@ -381,12 +459,22 @@ const USAGE = `usage:
         needs the lease (and, for an effort, factory_commit: ["orchestrator"] in its authority file);
         stage .factory only (git add -A -- .factory) in that worktree and commit it on factory/N;
         --push pushes refs/heads/factory/N to the same name on the remote, never main, then releases the lease
-  The <repo> is the main checkout (only git's worktree list changes there). Names: an effort, or "adopt".`;
+  factory-commit.mjs commit-install <repo> [-m "message"] [--push] [--base main] [--remote origin] [--home H]
+        install mode: commit only .claude/skills/orchestrate/** and .claude/settings.json on factory/install
+        (worktree <FACTORY_HOME>\\efforts\\<repo>\\install\\factory-wt, from main); anything else dirty refuses.
+        Written by tools/install.mjs; Patrick merges factory/install himself (never the integrator)
+  The <repo> is the main checkout (only git's worktree list changes there). Names: an effort, or "adopt"
+  ("install" is install mode's own).`;
 
 async function main(argv) {
   const [cmd, ...rest] = argv;
   const { pos, flags } = parseArgs(rest);
   const str = (k) => (typeof flags[k] === 'string' ? flags[k] : undefined);
+  if (cmd === 'commit-install' && pos[0]) {
+    const e = ensureWorktree(pos[0], { name: 'install', base: str('base') || 'main', remote: str('remote') || 'origin', home: str('home') });
+    console.log(JSON.stringify(commitInstall(e.worktree, { message: str('message'), push: flags.push === true, remote: str('remote') || 'origin' }), null, 2));
+    return 0;
+  }
   if (!['path', 'ensure', 'lock', 'unlock', 'commit'].includes(cmd) || !pos[0] || !str('name')) { console.error(USAGE); return cmd ? 2 : 0; }
   const opts = { name: str('name'), base: str('base') || 'gate', remote: str('remote') || 'origin', home: str('home') };
   const holder = str('holder');
