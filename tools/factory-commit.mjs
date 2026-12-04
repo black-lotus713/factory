@@ -195,8 +195,11 @@ export function syncWithGate(wt, { base = 'gate', remote = 'origin' } = {}) {
   if (hasRemote(wt, remote)) git(wt, ['fetch', '-q', remote]);
   const { branch, gate, missing, pending } = factoryState(wt, { base, remote });
   if (pending.length) {
-    throw codedError('PENDING_FACTORY_MERGE', `other factory branches carry .factory changes not yet in ${base}: ${pending.join(', ')}. `
-      + `The integrator merges them into ${base} first (or Patrick settles them); then lock again`, { pending });
+    // Fail closed (D45): name the blocking branch(es) so the orchestrator can tell Patrick which one.
+    const branches = [...new Set(pending.map((r) => r.replace('refs/heads/', '').replace(`refs/remotes/${remote}/`, '')))];
+    throw codedError('PENDING_FACTORY_MERGE', `blocked by unmerged factory branch${branches.length > 1 ? 'es' : ''} ${branches.join(', ')}: `
+      + `${branches.length > 1 ? 'they carry' : 'it carries'} .factory changes not yet in ${base} (refs: ${pending.join(', ')}). Nothing written. `
+      + `The integrator merges ${branches.join(', ')} into ${base} first (or Patrick settles it); then lock again`, { pending, branches });
   }
   if (!missing) return { action: 'none', gate };
   if (git(wt, ['status', '--porcelain']).out) {
@@ -233,7 +236,7 @@ const holderOf = (holder) => (typeof holder === 'string' && holder.trim() ? hold
  * the worktree's factory branch up to date with the gate. Not obtainable at once => LEASE_BUSY (the request is
  * withdrawn); a failed sync releases the lease again. Returns { resource, holder, branch, sync }.
  */
-export async function acquireConfigLease(wt, { holder, home, base = 'gate', remote = 'origin' } = {}) {
+export async function acquireConfigLease(wt, { holder, home, base = 'gate', remote = 'origin', pid } = {}) {
   wt = path.resolve(wt);
   const who = holderOf(holder);
   if (!who) throw codedError('NO_HOLDER', 'the factory-config lease needs a holder: --holder <session name> (or FACTORY_SESSION)');
@@ -241,7 +244,7 @@ export async function acquireConfigLease(wt, { holder, home, base = 'gate', remo
   const repo = repoNameOf(wt);
   const resource = configResource(repo);
   const effort = branch.slice(BRANCH_PREFIX.length);
-  const r = await leaseRequest(home, { resource, kind: 'exclusive', holder: { session: who, effort, repo } });
+  const r = await leaseRequest(home, { resource, kind: 'exclusive', holder: { session: who, effort, repo, ...(pid ? { pid } : {}) } });
   if (r.status !== 'granted') {
     await leaseRelease(home, { resource, session: who });
     const res = (await readLedger(home)).resources[resource];
