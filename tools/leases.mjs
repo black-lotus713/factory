@@ -11,6 +11,9 @@ import { withLock, writeJsonAtomic, readFileRetry, appendRetry } from './lib/loc
 
 export const DEFAULT_HOME = 'C:\\factory-home';
 export const BLOCKED_LIMIT_MS = 15 * 60 * 1000;
+/** Start-time reads on reconcile (D60): attempts, and the wait before each retry (doubled each time). */
+export const START_TIME_ATTEMPTS = 3;
+export const START_TIME_BACKOFF_MS = 250;
 const DEAD_STATUSES = new Set(['stopped', 'exited', 'killed', 'dead', 'failed', 'terminated', 'completed']);
 
 /** Defaults for well-known resources (design.md §12.2/§12.3). Explicit declarations win. */
@@ -277,31 +280,54 @@ export function processStartTime(pid) {
   return Number.isNaN(ms) ? null : new Date(ms).toISOString();
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 /**
- * Why a session is stale, or null if it's alive. Mutates entry.blocked_since.
- * A process holder (recorded pid) is live exactly while its process is: the agents list doesn't know it. With a
- * recorded start time (D56) the process must also be the same one: a different start time (the pid was reused), or
- * a start time that can't be read, is stale. Without one (older entries, or unreadable at request) the pid alone
- * decides, as before.
+ * Read a live pid's start time, retrying (D60): a PowerShell hiccup must not look like a different process.
+ * Returns { started } (an ISO string), { exited: true } (the pid died between attempts) or { started: null }
+ * (alive but still unreadable after every attempt).
  */
-function staleReason(entry, agent, nowMs, ctx, isAlive = pidAlive, startTimeOf = processStartTime) {
+async function readStartTime(pid, { isAlive, startTimeOf, attempts, backoffMs }) {
+  for (let i = 0; i < attempts; i++) {
+    if (i > 0) {
+      await sleep(backoffMs * 2 ** (i - 1));
+      if (!isAlive(pid)) return { exited: true };
+    }
+    let t = null;
+    try { t = startTimeOf(pid); } catch { t = null; }
+    if (t != null) return { started: t };
+  }
+  return { started: null };
+}
+
+/**
+ * Why a session is stale: { revoke: reason }, { unconfirmed: reason } or null if it's alive. Mutates
+ * entry.blocked_since. A process holder (recorded pid) is live exactly while its process is: the agents list doesn't
+ * know it. With a recorded start time (D56) the process must also be the same one: a different start time (the pid
+ * was reused) is stale. A start time that can't be read (after retries) while the pid is alive is unconfirmed: the
+ * entry stays and is reported, never revoked (D60). Without a recorded start time (older entries, or unreadable at
+ * request) the pid alone decides, as before.
+ */
+async function staleReason(entry, agent, nowMs, ctx, read) {
   if (Number.isInteger(entry.pid)) {
-    if (!isAlive(entry.pid)) return `holder process ${entry.pid} has exited`;
+    if (!read.isAlive(entry.pid)) return { revoke: `holder process ${entry.pid} has exited` };
     if (!entry.pid_started) return null;
-    let now = null;
-    try { now = startTimeOf(entry.pid); } catch { now = null; }
-    if (now == null) return `holder process ${entry.pid}: its start time can't be read (recorded ${entry.pid_started}); treated as gone`;
-    if (now !== entry.pid_started) return `pid ${entry.pid} was reused (process started ${now}, holder started ${entry.pid_started})`;
+    const r = await readStartTime(entry.pid, read);
+    if (r.exited) return { revoke: `holder process ${entry.pid} has exited` };
+    if (r.started == null) {
+      return { unconfirmed: `holder process ${entry.pid} is alive but its start time can't be read after ${read.attempts} attempts (recorded ${entry.pid_started}); left held, not confirmed` };
+    }
+    if (r.started !== entry.pid_started) return { revoke: `pid ${entry.pid} was reused (process started ${r.started}, holder started ${entry.pid_started})` };
     return null;
   }
-  if (!agent) return 'no agent session with this name';
-  if (DEAD_STATUSES.has(agent.status)) return `agent status is ${agent.status}`;
+  if (!agent) return { revoke: 'no agent session with this name' };
+  if (DEAD_STATUSES.has(agent.status)) return { revoke: `agent status is ${agent.status}` };
   if (agent.state === 'blocked') {
     if (entry.blocked_since == null) {
       entry.blocked_since = nowMs;
       ctx.changed = true;
     } else if (nowMs - entry.blocked_since > BLOCKED_LIMIT_MS) {
-      return `blocked for ${Math.round((nowMs - entry.blocked_since) / 60000)} minutes`;
+      return { revoke: `blocked for ${Math.round((nowMs - entry.blocked_since) / 60000)} minutes` };
     }
   } else if (entry.blocked_since != null) {
     delete entry.blocked_since;
@@ -312,23 +338,35 @@ function staleReason(entry, agent, nowMs, ctx, isAlive = pidAlive, startTimeOf =
 
 /**
  * Compare the ledger with live agents. Stale holders and queued requests are revoked (logged)
- * and queues promoted. Holders past max_hold_minutes are reported as overdue, never revoked.
+ * and queues promoted. Holders past max_hold_minutes are reported as overdue, never revoked. Process entries whose
+ * pid is alive but whose recorded start time can't be read are reported as unconfirmed (logged), never revoked (D60).
+ * isAlive/startTimeOf/startTimeAttempts/startTimeBackoffMs are injectable (tests and checks; the CLI uses the defaults).
  */
-export async function reconcile(home, { agents = [], now, isAlive = pidAlive, startTimeOf = processStartTime } = {}) {
+export async function reconcile(home, {
+  agents = [], now, isAlive = pidAlive, startTimeOf = processStartTime,
+  startTimeAttempts = START_TIME_ATTEMPTS, startTimeBackoffMs = START_TIME_BACKOFF_MS,
+} = {}) {
+  const read = { isAlive, startTimeOf, attempts: Math.max(1, startTimeAttempts), backoffMs: Math.max(0, startTimeBackoffMs) };
   const nowMs = now ?? Date.now();
   const byName = new Map();
   for (const a of agents) if (a && a.name) byName.set(a.name, a);
-  return mutate(home, (ledger, ctx) => {
+  return mutate(home, async (ledger, ctx) => {
     const revoked = [];
     const granted = [];
     const overdue = [];
+    const unconfirmed = [];
     for (const [id, res] of Object.entries(ledger.resources)) {
       for (const list of [res.holders, res.queue]) {
+        const was = list === res.holders ? 'holder' : 'queued';
         for (const entry of [...list]) {
-          const reason = staleReason(entry, byName.get(entry.session), nowMs, ctx, isAlive, startTimeOf);
-          if (reason) {
-            const r = revokeIn(id, res, entry.session, reason, 'reconcile', ctx, nowMs);
+          const verdict = await staleReason(entry, byName.get(entry.session), nowMs, ctx, read);
+          if (verdict?.revoke) {
+            const r = revokeIn(id, res, entry.session, verdict.revoke, 'reconcile', ctx, nowMs);
             if (r) revoked.push(r);
+          } else if (verdict?.unconfirmed) {
+            const u = { resource: id, session: entry.session, effort: entry.effort, repo: entry.repo, pid: entry.pid, pid_started: entry.pid_started, reason: verdict.unconfirmed, was };
+            unconfirmed.push(u);
+            ctx.log({ at: iso(nowMs), kind: 'unconfirmed', by: 'reconcile', ...u });
           }
         }
       }
@@ -342,7 +380,7 @@ export async function reconcile(home, { agents = [], now, isAlive = pidAlive, st
         }
       }
     }
-    return { revoked, granted, overdue };
+    return { revoked, granted, overdue, unconfirmed };
   });
 }
 
@@ -409,10 +447,12 @@ const USAGE = `usage: node tools/leases.mjs <command> [--home DIR]
   request   --resource R --session S [--kind exclusive|counted] [--slots N] [--effort E] [--repo R]
             [--priority integrator|N] [--max-hold MIN] [--pid P]
             (--pid: the holder is that process, not a claude agent; reconcile checks the process instead. Its
-            start time is recorded with it (pid_started) and must still match on reconcile: a reused pid is stale)
+            start time is recorded with it (pid_started) and must still match on reconcile: a reused pid is stale;
+            alive but unreadable after ${START_TIME_ATTEMPTS} attempts => listed under "unconfirmed", left held)
   release   --resource R --session S
   revoke    --resource R --session S --reason TEXT [--by WHO]
   reconcile [--agents-file FILE | --agents-json TEXT] [--now MS]   (default: runs claude agents --json --all)
+            output: { revoked, granted, overdue, unconfirmed }
   show
 FACTORY_HOME defaults to ${DEFAULT_HOME}. Output is JSON.`;
 

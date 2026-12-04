@@ -136,7 +136,10 @@ node {{factory_dir}}\tools\leases.mjs reconcile --home {{factory_home}} --agents
 ```
 
 `revoked`: append `REVOKE <lease>` to each holder still alive (it goes out at once) and have a utility session clean up (ports, containers)
-before the lease is granted again. `overdue` (past max hold): ask the holder; don't revoke.
+before the lease is granted again. `overdue` (past max hold): ask the holder; don't revoke. `unconfirmed` (a process
+holder whose pid is alive but whose start time couldn't be read, so it may or may not be the original holder): tell
+Patrick (resource, session, pid, reason) and do nothing else: don't revoke, release or re-grant it, and don't send
+`REVOKE`; it stays held until he answers or a later reconcile settles it.
 
 ## Decisions from sessions
 

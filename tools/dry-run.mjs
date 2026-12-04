@@ -9,7 +9,8 @@
 //            by tools/factory-commit.mjs; main never gets .factory), create the effort and its factory worktree
 //            (factory/dryrun, from factory/adopt), render authority-v1 and the orchestrator brief, check the
 //            folder is trusted, and launch the orchestrator.
-//   check    read the files and git and print each pass criterion as PASS / NOT YET / FAIL.
+//   check    read the files and git and print each pass criterion as PASS / NOT YET / FAIL, and whether each
+//            session has a heartbeat file (read-only; confirms the hook's session_id-prefix match, D60).
 //   restart  stop the current orchestrator mid-run and launch a replacement from the same files.
 //   reset    remove the dry-run repo, remote and effort folder (refuses while a dry-run session is live).
 //
@@ -425,6 +426,26 @@ function check() {
   log('Sessions (status files):');
   for (const { snap } of snaps) {
     log(`  ${snap.session.name.padEnd(16)} ${String(snap.session.role).padEnd(12)} ${snap.state.padEnd(22)} needs: ${snap.needs.length}  updated ${snap.updated}`);
+  }
+  // Heartbeats (D57/D60, read-only): confirms the session_id-prefix assumption. An orchestrator is registered by id
+  // only (no cwd), so its heartbeat file can only exist if the hook's session_id starts with the printed short id.
+  log('');
+  log('Heartbeats (status\\<name>.heartbeat.json; registry entry: id / cwd):');
+  let registry = [];
+  try { registry = readJson(path.join(HOME, 'machine', 'heartbeat-sessions.json'), { entries: [] }).entries || []; } catch { /* none */ }
+  const statusDir = path.join(EFFORT_DIR, 'status');
+  const hbNames = [...new Set([...orchs.map((o) => o.name), ...snaps.map(({ snap }) => snap.session.name)])];
+  for (const name of hbNames) {
+    const file = path.join(statusDir, `${name}.heartbeat.json`);
+    const hb = existsSync(file) ? readJson(file, null) : null;
+    const reg = registry.find((e) => e && e.name === name
+      && path.resolve(String(e.status_dir || '')).toLowerCase() === path.resolve(statusDir).toLowerCase());
+    const how = !reg ? 'not registered' : `id ${reg.id || '-'} / cwd ${reg.cwd || '-'}`;
+    const idOnly = reg && reg.id && !reg.cwd;
+    const verdict = existsSync(file)
+      ? `yes (updated ${hb?.updated ?? '?'})${idOnly ? ' => session_id prefix match CONFIRMED' : ''}`
+      : `NO${idOnly ? ' => session_id prefix match NOT confirmed (yet)' : ''}`;
+    log(`  ${name.padEnd(16)} heartbeat: ${verdict}  [${how}]`);
   }
   const ag = claude(['agents', '--json', '--all']);
   if (ag.code === 0) {

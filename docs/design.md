@@ -665,9 +665,10 @@ Typical resources (the profile declares the real ones):
   records its `pid` on request; `reconcile` treats it as live while that process exists (`process.kill(pid, 0)`)
   and revokes it once it has exited, whatever the agents listing says. The process's start time is recorded with
   it (`pid_started`; Windows: PowerShell `Get-Process` StartTime, about a second; elsewhere `ps -o lstart=`), and
-  reconcile compares it: a different start time (the pid was reused) or one that can't be read while one was
-  recorded is stale. An entry with no recorded start time (older, or unreadable at request) is judged by the pid
-  alone (D56).
+  reconcile compares it: a different start time (the pid was reused) is stale. If the pid is alive but its start
+  time can't be read (3 attempts, short backoff), the entry is left held and listed under `unconfirmed` (logged);
+  the orchestrator tells Patrick and acts on nothing (D60). An entry with no recorded start time (older, or
+  unreadable at request) is judged by the pid alone (D56).
 - Order: the integrator first, then work on the longest dependency chain, then oldest request first.
 - The ledger must agree with every session's `leases` and `live_target`. A mismatch is investigated, never
   silently fixed.
@@ -840,13 +841,22 @@ When an effort closes, its folder is archived outside git and only a summary is 
     (`inbox.mjs former`, Section 13.1 step 3).
   - *Doorbell race:* a busy child that had just read and was ending its turn misses a new entry until the
     parent's next `inbox.mjs due` (every pass, and every attention doorbell from that child starts one).
+- **Leases and growth, decided and accepted (D60):**
+  - *Unreadable start time:* a live pid whose recorded start time can't be read is `unconfirmed`, never revoked;
+    Patrick is told (Section 12.3). A readable, different start time is still reuse => revoked.
+  - *Growth approvals trust `answered_by`:* the decisions line a growth version names (D54) is trusted as written;
+    no signature in v1 (same family as D36). Revisit if efforts run unattended for long.
+  - *Pre-D41 authority:* an effort whose authority has no approval must get a newly approved version before any
+    growth (fail closed, `BASE_NOT_APPROVED`).
 
 ## 16. Open items
 
 - **Heartbeat registry gaps (D57):** a session's first tool calls, before its parent registers the printed id, get
   no heartbeat when it runs in the main checkout (the orchestrator); a session the parent forgot to register gets
   none at all. Not yet checked against a live `claude --bg` session that its hook input carries the full
-  `session_id` with the printed short id as prefix (spike T1 says the short id is that prefix).
+  `session_id` with the printed short id as prefix (spike T1 says the short id is that prefix). To be confirmed by
+  the dry run: `npm run dry-run -- check` prints, per session, whether its heartbeat file exists; the orchestrator
+  is registered by id only, so its heartbeat confirms the prefix match (D60).
 
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.

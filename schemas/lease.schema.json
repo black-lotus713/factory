@@ -24,7 +24,7 @@
         "requested_at": { "type": "string" },
         "priority": { "type": ["string", "number", "null"] },
         "pid": { "type": "integer", "minimum": 1, "description": "Set when the holder is a process, not a claude agent: reconcile treats it as live while this process runs." },
-        "pid_started": { "type": "string", "description": "When the pid's process started (ISO), recorded with pid (D56): on reconcile a different or unreadable start time means the pid was reused or can't be confirmed, so the entry is stale." },
+        "pid_started": { "type": "string", "description": "When the pid's process started (ISO), recorded with pid (D56): on reconcile a different start time means the pid was reused, so the entry is stale; one that can't be read (after retries) while the pid is alive leaves the entry held and reported as unconfirmed (D60)." },
         "blocked_since": { "type": ["string", "number", "null"] }
       }
     },
