@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "factory/lease.schema.json",
+  "title": "Machine-wide lease ledger (<FACTORY_HOME>/machine/leases.json)",
+  "description": "One ledger per machine, shared by every effort and repo. Written only by tools/leases.mjs under the ledger lock, atomically. A counted resource never has more holders than slots; an exclusive one never more than one.",
+  "type": "object",
+  "required": ["resources"],
+  "properties": {
+    "schema": { "const": 1 },
+    "resources": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/resource" }
+    }
+  },
+  "$defs": {
+    "holder": {
+      "type": "object",
+      "required": ["session"],
+      "properties": {
+        "session": { "type": "string", "minLength": 1 },
+        "effort": { "type": ["string", "null"] },
+        "repo": { "type": ["string", "null"] },
+        "granted_at": { "type": "string" },
+        "requested_at": { "type": "string" },
+        "priority": { "type": ["string", "number", "null"] },
+        "blocked_since": { "type": ["string", "number", "null"] }
+      }
+    },
+    "resource": {
+      "type": "object",
+      "required": ["kind", "holders", "queue"],
+      "properties": {
+        "kind": { "enum": ["exclusive", "counted"] },
+        "slots": { "type": "integer", "minimum": 1 },
+        "max_hold_minutes": { "type": ["number", "null"] },
+        "holders": { "type": "array", "items": { "$ref": "#/$defs/holder" } },
+        "queue": { "type": "array", "items": { "$ref": "#/$defs/holder" } }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "exclusive" } }, "required": ["kind"] },
+          "then": { "properties": { "holders": { "maxItems": 1 } } } },
+        { "if": { "properties": { "kind": { "const": "counted" } }, "required": ["kind"] },
+          "then": { "required": ["slots"] } }
+      ]
+    }
+  }
+}

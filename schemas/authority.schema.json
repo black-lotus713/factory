@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "factory/authority.schema.json",
+  "title": "Authority file grants (the ```json block in <effort>/authority-vN.md)",
+  "description": "Immutable per version. Grants map a session name or role to the categories it holds. K, L and M can never be granted.",
+  "type": "object",
+  "required": ["schema", "effort", "version", "grants"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "effort": { "type": "string", "minLength": 1 },
+    "version": { "type": "integer", "minimum": 1 },
+    "profile_version": { "type": ["integer", "null"], "minimum": 1 },
+    "grants": {
+      "type": "object",
+      "propertyNames": { "type": "string", "minLength": 1 },
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "N"] }
+      }
+    }
+  }
+}

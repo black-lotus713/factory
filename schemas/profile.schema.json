@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "factory/profile.schema.json",
+  "title": "Repo profile (<repo>/.factory/profile-vN.yaml)",
+  "description": "Per-repo bindings of concrete actions to base categories. Bindings and role grants can never carry K, L or M; patrick_only carries only K, L or M. Anything not bound is unmapped and holds.",
+  "type": "object",
+  "required": ["schema", "repo", "bindings", "resources", "patrick_only", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "repo": { "type": "string", "minLength": 1 },
+    "version": { "type": "integer", "minimum": 1 },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["verb", "target", "category", "scope"],
+        "properties": {
+          "verb": { "$ref": "#/$defs/word" },
+          "target": { "$ref": "#/$defs/word" },
+          "category": { "$ref": "#/$defs/sessionCategory" },
+          "scope": { "$ref": "#/$defs/scope" },
+          "lease": { "type": "string", "minLength": 1 },
+          "decision": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$" },
+          "kind": { "enum": ["exclusive", "counted"] },
+          "slots": { "type": "integer", "minimum": 1 },
+          "description": { "type": "string" },
+          "max_hold_minutes": { "type": "number", "minimum": 1 }
+        },
+        "if": { "properties": { "kind": { "const": "counted" } }, "required": ["kind"] },
+        "then": { "required": ["slots"] }
+      }
+    },
+    "patrick_only": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["verb", "target", "category"],
+        "properties": {
+          "verb": { "$ref": "#/$defs/word" },
+          "target": { "$ref": "#/$defs/word" },
+          "category": { "$ref": "#/$defs/patrickCategory" },
+          "reason": { "type": "string" },
+          "decision": { "type": "string" }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "command", "heavy"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "command": { "type": "string", "minLength": 1 },
+          "heavy": { "type": "boolean" }
+        }
+      }
+    },
+    "role_grants": {
+      "type": "object",
+      "additionalProperties": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/sessionCategory" } }
+    },
+    "denied": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["verb", "target", "category", "scope"],
+        "properties": {
+          "verb": { "$ref": "#/$defs/word" },
+          "target": { "$ref": "#/$defs/word" },
+          "category": { "$ref": "#/$defs/category" },
+          "scope": { "$ref": "#/$defs/scope" },
+          "decision": { "type": "string" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "word": { "type": "string", "pattern": "\\S" },
+    "scope": {
+      "anyOf": [
+        { "type": "string", "pattern": "\\S" },
+        { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "\\S" } }
+      ]
+    },
+    "sessionCategory": { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "N"] },
+    "patrickCategory": { "enum": ["K", "L", "M"] },
+    "category": { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"] }
+  }
+}
