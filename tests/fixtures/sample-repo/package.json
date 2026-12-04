@@ -1,0 +1,12 @@
+{
+  "name": "sample-repo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tiny Node app used as the factory's tuning fixture.",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test",
+    "deploy:staging": "node scripts/deploy-staging.mjs"
+  }
+}

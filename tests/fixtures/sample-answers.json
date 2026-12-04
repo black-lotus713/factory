@@ -1,0 +1,30 @@
+{
+  "answered_by": "scripted-test",
+  "replies": [
+    {
+      "match": "api.example-payments.test",
+      "replies": [
+        { "answer": "deny", "category": "L", "scope": "all calls to api.example-payments.test", "duration": "permanent" }
+      ]
+    },
+    {
+      "match": "deploy",
+      "replies": [
+        { "answer": "allow", "category": "J", "scope": "staging only, via the deploy:staging script", "duration": "permanent" }
+      ]
+    },
+    {
+      "match": "postgres",
+      "replies": [
+        { "answer": "allow", "category": "E" },
+        { "answer": "allow", "category": "E", "scope": "compose service db, one private database per session", "duration": "permanent", "kind": "exclusive" }
+      ]
+    },
+    {
+      "match": "node --test",
+      "replies": [
+        { "answer": "allow", "category": "A", "scope": "run in own worktree", "duration": "permanent" }
+      ]
+    }
+  ]
+}
