@@ -69,14 +69,22 @@ function matches(entry, sig) {
 /**
  * Resolve an action against a profile. Order: patrick_only, denied, bindings. Anything unmatched
  * holds (fail closed): the session never guesses.
+ *
+ * Effort-scoped answers expire with the effort: a binding tagged `effort: <name>` only grants when
+ * opts.effort equals it (no effort given => it never grants). patrick_only and denied entries narrow,
+ * so they apply whatever their effort tag.
  */
-export function classify(profile, action) {
+export function bindingApplies(entry, effort) {
+  return entry?.effort == null || (typeof effort === 'string' && effort !== '' && entry.effort === effort);
+}
+
+export function classify(profile, action, { effort } = {}) {
   const sig = signature(action);
   const po = (profile?.patrick_only || []).find((e) => matches(e, sig));
   if (po) return { resolution: 'patrick_only', category: po.category, entry: po, signature: sig };
   const dn = (profile?.denied || []).find((e) => matches(e, sig));
   if (dn) return { resolution: 'denied', category: dn.category, entry: dn, signature: sig };
-  const b = (profile?.bindings || []).find((e) => matches(e, sig));
+  const b = (profile?.bindings || []).find((e) => bindingApplies(e, effort) && matches(e, sig));
   if (b && SESSION_CATEGORIES.includes(b.category)) return { resolution: 'grantable', category: b.category, entry: b, signature: sig };
   return { resolution: 'hold', category: null, entry: null, signature: sig };
 }
@@ -217,7 +225,8 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   out.push('');
   out.push('## What the categories cover in this repo');
   out.push('');
-  const bindings = profile?.bindings || [];
+  // Bindings scoped to another effort have expired here: never list them as covered.
+  const bindings = (profile?.bindings || []).filter((b) => bindingApplies(b, effort));
   if (!bindings.length) out.push('- (no bindings)');
   for (const b of bindings) {
     out.push(`- ${b.category}: ${md(b.verb)} ${md(b.target)} (scope: ${scopeText(b.scope)}${b.lease ? `; under lease ${md(b.lease)}` : ''})`);
@@ -311,7 +320,9 @@ function parseArgs(argv) {
 const USAGE = `usage:
   profile.mjs validate <repo | profile.yaml>      validate the current profile (or one file) and its versions
   profile.mjs verify <dir>                        check -vN files against versions.json
-  profile.mjs classify <repo> <verb> <target...>  grantable / patrick_only / denied / hold
+  profile.mjs classify <repo> <verb> <target...> [--effort E]
+                                                  grantable / patrick_only / denied / hold; a binding
+                                                  tagged with an effort grants only under that --effort
   profile.mjs render-authority <repo> --effort E --grants '{"worker":["A","B"]}'
               [--version N] [--write <effortDir>]  print (or write as the next version) an authority file
   profile.mjs validate-authority <authority.md>`;
@@ -339,7 +350,8 @@ function main(argv) {
     }
     case 'classify': {
       const cur = loadProfile(pos[0]);
-      const r = classify(cur?.profile ?? {}, { verb: pos[1], target: pos.slice(2).join(' ') });
+      const effort = typeof flags.effort === 'string' ? flags.effort : undefined;
+      const r = classify(cur?.profile ?? {}, { verb: pos[1], target: pos.slice(2).join(' ') }, { effort });
       console.log(JSON.stringify(r, null, 2));
       return 0;
     }

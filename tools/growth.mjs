@@ -31,11 +31,10 @@ export function actionOf(need) {
 
 /**
  * classify() for one effort: bindings recorded for another effort (duration 'effort') don't apply.
- * Use this instead of profile.classify when the profile may hold effort-scoped bindings.
+ * Kept for callers; profile.classify now takes { effort } itself.
  */
 export function classifyFor(profile, action, { effort } = {}) {
-  const p = { ...profile, bindings: (profile?.bindings || []).filter((b) => !b.effort || b.effort === effort) };
-  return classify(p, action);
+  return classify(profile, action, { effort });
 }
 
 /** Does the session (or its role) already hold `category` in the effort's current authority? */

@@ -20,8 +20,11 @@ Your launch prompt names the approved authority file {{authority_file}} and the 
   the repo profile ({{profile_file}}):
 
   ```
-  node {{factory_dir}}\tools\profile.mjs classify {{repo_dir}} <verb> <target>
+  node {{factory_dir}}\tools\profile.mjs classify {{repo_dir}} <verb> <target> --effort {{effort}}
   ```
+
+  (Always pass `--effort`: a binding scoped to an effort grants only in that effort, and without it such a
+  binding never applies.)
 
   - `grantable` with a category you hold: go ahead, within the binding's scope.
   - `grantable` with a category you don't hold, or `patrick_only`: write a need of kind `patrick_gate` (it sets

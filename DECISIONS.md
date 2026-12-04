@@ -68,3 +68,6 @@ Trusted = `projects[<dir or ancestor>].hasTrustDialogAccepted === true` (case-in
 
 ## D23: Dry run sets a local git identity only if none is configured
 In the throwaway sample repo only (`factory dry-run <dry-run@factory.invalid>`), so session commits can't fail there; nothing global is touched.
+
+## D24: Effort-scoped bindings expire in classify itself
+`profile.classify(profile, action, { effort })`: a binding tagged `effort: <name>` grants only when `effort` equals it; with no effort given it never grants (the action holds unless something else matches). patrick_only and denied entries narrow, so they apply whatever their effort tag. `growth.classifyFor` now delegates to it; `renderAuthority` lists only bindings that apply to its effort; the CLI takes `--effort` and briefs/core.md passes `--effort {{effort}}`. Supersedes the "(plain `profile.classify` does not)" note in the growth entry.
