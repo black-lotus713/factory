@@ -20,6 +20,10 @@ repo; it is not part of any product. Windows 10 first, Node 24, no dependencies,
 - A repo may carry a thin **launcher**: the `orchestrate` skill in `<repo>\.claude\` (and optionally the heartbeat
   hook), installed by `tools/install.mjs` on branch `factory/install`, which only Patrick merges (the integrator's
   `factory/*` right excludes it). It calls the factory's scripts; nothing of the factory is vendored.
+- Sessions talk through files; messages are only doorbells. Up: `status.mjs` prints `DOORBELL <state> <updated>`
+  only for attention states and new needs, and the parent reads the current file (`inbox.mjs changed`), dropping
+  stale doorbells. Down: the parent appends entries to the child's inbox (`inbox.mjs append`), which the child
+  reads and acks at every step and which survives a stop. Heartbeats never message (docs/design.md Section 7).
 
 ## Layout
 
@@ -29,7 +33,7 @@ repo; it is not part of any product. Windows 10 first, Node 24, no dependencies,
 | `briefs/` | launch-brief templates: `core.md` plus one per role |
 | `skills/` | `tune-categories`, and orchestrated-mode `write-spec`, `decompose`, `write-plan`, `worker-session` |
 | `templates/orchestrate/SKILL.md` | the launcher skill `install.mjs` renders into a repo's `.claude/skills/orchestrate/` |
-| `tools/` | `status`, `heartbeat`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install`, `check-gate` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
+| `tools/` | `status`, `heartbeat`, `inbox`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install`, `check-gate` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
 | `schemas/` | JSON Schemas for status, profile, authority, decision, lease |
 
 Run-time state lives outside git under `FACTORY_HOME` (env var, default `C:\factory-home`): the machine-wide lease
@@ -60,8 +64,9 @@ node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push
 ```
 
 - It writes `.claude/skills/orchestrate/SKILL.md` (the `orchestrate` skill, person-invoked) and, with
-  `--with-heartbeat`, merges the PostToolUse heartbeat hook (`tools/heartbeat.mjs`) into `.claude/settings.json`,
-  keeping every existing key and hook.
+  `--with-heartbeat`, merges the heartbeat hooks (`tools/heartbeat.mjs` on PostToolUse, and with `--turn-start` on
+  UserPromptSubmit) into `.claude/settings.json`, keeping every existing key and hook. They only write the
+  heartbeat file; they never message anyone.
 - The skill records where the factory is (`FACTORY_DIR` if set, else this folder); `FACTORY_DIR` at run time
   overrides it. Tools, briefs and skills still run from the factory.
 - These files are the repo's rules (M): they are committed only on branch `factory/install` (from main, `--base`

@@ -295,9 +295,11 @@ and skills still run from the factory (nothing vendored).
   Patrick for the effort's README and per-effort grants and drives `tools/start-effort.mjs` (first `--print`,
   then the launch on his go). The skill records the factory's location (`FACTORY_DIR` if set at install time,
   else the installing factory's folder); `FACTORY_DIR` at run time overrides it, so it works from any path.
-- `--with-heartbeat` merges the PostToolUse hook running `tools/heartbeat.mjs` into `.claude/settings.json`:
-  parsed and merged, every existing key and hook kept, a factory heartbeat hook already there updated in place
-  (never doubled). Invalid JSON is refused, nothing written.
+- `--with-heartbeat` merges two hooks into `.claude/settings.json`: PostToolUse running `tools/heartbeat.mjs`, and
+  UserPromptSubmit running it with `--turn-start` (the turn-start marker). Both only write the heartbeat file; they
+  never message (Section 7.2). Parsed and merged, every existing key and hook kept, a factory heartbeat hook
+  already there updated in place per event (never doubled; re-running changes nothing). Invalid JSON is refused,
+  nothing written.
 - These files are the **repo's rules (M)**. They are committed only on branch `factory/install`, in its own
   worktree `<FACTORY_HOME>\efforts\<repo>\install\factory-wt` (started from main by default, `--no-track`), by
   `factory-commit.mjs commit-install` (install mode). Its allowlist is exactly `.claude/skills/orchestrate/**`
@@ -346,19 +348,57 @@ and skills still run from the factory (nothing vendored).
 | Channel | Job |
 |---|---|
 | Status files | The truth about each session. Written only by that session; read by its parent |
-| Messages (`SendMessage`) | Doorbells: "something changed, read my status file", plus an event name |
+| Inboxes (`<effort>\inbox\<child>.jsonl`) | Instructions down: written only by the child's parent, read and acked by the child |
+| Messages (`SendMessage`) | Doorbells only: "read my file" (up) or "read your inbox" (down). Never state, never instructions |
+| Heartbeat files | What the session last did; written by a hook; never a message, read only in restart and lease reconcile |
 | Git | Specs, plans, code, `State:` commits |
 | Orchestrator and coordinator files | README, state, decision log; written only by their owner |
 | Machine lease ledger | Written only through `tools/leases.mjs`, by the orchestrator |
 
-### 7.2 Events
+Why (Patrick, 2026-12-03, D47-D50): event and heartbeat noise kept managers busy and queued messages behind each
+other, and sessions acted on old state carried in messages that landed late. So messages carry no state: the
+receiver always acts on the current file, stale doorbells are dropped, and many doorbells are one pass.
 
-Up (session to parent): each change of `state` (Section 11.3) is also sent as an event: `launching`,
-`waiting_decision <need id>`, `waiting_resource <lease>`, `held_for_patrick`, `blocked_env`,
-`ready_for_integration`, `escalated`, `done`, `failed`, `stopped_handoff`.
+### 7.2 Events and doorbells
 
-Down (parent to session): `ANSWER <need id>`, `GRANT <lease>`, `REVOKE <lease>`, `PAUSE`, `RESUME`, `REBASE` (the
-gate moved), `ABORT`.
+**Heartbeats never message** (fixed rule). The hook (`tools/heartbeat.mjs`, PostToolUse and the UserPromptSubmit
+turn-start marker) only writes the heartbeat file.
+
+**Up (session to parent): doorbells on attention only.** Attention states: `waiting_decision`, `held_for_patrick`,
+`blocked_env`, `ready_for_integration`, `escalated`, `failed`, `done`, `stopped_handoff`. Progress states
+(`launching`, `planning`, `building`, `checking`, `waiting_resource`) are status-file only. `tools/status.mjs`
+decides, so the brief doesn't rely on the model remembering the list: `init`, `update` and `need` end with
+`DOORBELL <state> <updated>` (send exactly that) or `no doorbell (...)`. It rings on entering an attention state
+and on a new need (a need is always a question for the parent, so a lease request, a need of kind `resource` in
+`waiting_resource`, rings too); staying in an attention state doesn't ring again.
+
+The parent keeps the last `updated` it read per child in its own file `<effort>\inbox\<parent>.seen.json`
+(survives its restart). `inbox.mjs changed --by <parent>` reads, in one pass, every child whose status file moved
+past that stamp and records the new stamps; a doorbell at or before the last read is dropped
+(`inbox.mjs doorbell <child> --stamp <updated>` for a single one). The parent acts only on the files.
+
+**Down (parent to session): inbox entries.** `ANSWER <need id>`, `GRANT <lease>`, `REVOKE <lease>`, `PAUSE`,
+`RESUME`, `REBASE` (the gate moved), `ABORT`, and `MERGE <branch>` (a hand-off to the integrator), appended with
+`inbox.mjs append <child> --from <parent>` to `<effort>\inbox\<child>.jsonl` as `{ seq, at, from, kind, ref?,
+text? }`. Only the parent named in `sessions\<child>.parent` can append (else `NOT_PARENT`). The child reads the
+entries after its ack at every step boundary, before ending a turn and on resume (`inbox.mjs read`), acts on them
+in order and acks (`inbox.mjs ack`; the ack is `<effort>\inbox\<child>.ack.json`, written only by the child).
+The doorbell down is `INBOX <seq>`: sent only when the child is idle or holding (from `claude agents --json`), at
+most one outstanding per child (cleared when the child's ack reaches it). A busy child reads at its next step
+boundary; a stopped one on resume. `PAUSE`, `ABORT` and `REVOKE` are written and sent at once (`INBOX <seq>
+<KIND>`). `inbox.mjs due --by <parent>` lists children with unread entries that need a doorbell now; parents run it
+at the end of every pass, with `--resend` after a child is resumed or relaunched.
+
+**Entries carry no authority.** Like messages, they narrow, never widen. An entry with fields beyond the six, an
+unknown kind, a `GRANT` naming a category or authority, or text that claims to grant a category, names an authority
+file or `factory_commit`/`factory_merge`/`approved_by`, is refused on append (`WIDENS_AUTHORITY`, logged in the
+parent's seen file) and, if it is in the file anyway, printed `IGNORED` on read and logged in the child's ack file.
+Entries from anyone but the child's current parent are printed `INFO` (information only). The text check is a
+backstop; the rule itself (authority only in a launch prompt naming an approved file) is in the briefs.
+
+**Managers stay reachable.** Orchestrator and coordinator turns are short: one pass (`changed`, the entries it
+calls for, `due`), then end the turn. They never run long commands and use `notify_when_idle` instead of polling.
+Workers run anything long in the background with a watcher.
 
 ### 7.3 Delivery behaviour (measured in the spike)
 
@@ -372,8 +412,9 @@ gate moved), `ABORT`.
 - A session waiting inside a tool for a human (`status: waiting`, `state: blocked` in `claude agents --json`)
   receives nothing until the tool returns. The orchestrator treats such a session as unreachable and escalates
   (U2).
-- **Messages queued for a session are lost when it stops.** After any resume or relaunch, the parent re-sends
-  whatever is still outstanding. Nothing important may live only in an undelivered message.
+- **Messages queued for a session are lost when it stops** (U2). So nothing lives in a message: instructions are
+  inbox entries, which survive the stop; the resumed session reads what it hadn't acked, and the parent rings it
+  once (`inbox.mjs due --resend`).
 - A message is enough to trigger an action the session already holds from launch, including a gate merge, and is
   declined for one it doesn't hold (U1).
 
@@ -416,18 +457,19 @@ values, so another flag must follow it before the prompt, or the prompt is read 
 ### 9.2 Shared core (in every brief)
 
 1. **Identity:** role, session name, effort, repo, parent, work item, worktree, model.
-2. **Authority:** the granted categories, quoted from the authority file; messages narrow, never widen; anything
+2. **Authority:** the granted categories, quoted from the authority file; messages and inbox entries narrow, never widen; anything
    outside the grant is written under `needs` and held.
 3. **Trust:** the `.parent` rule (Section 6); Patrick's direct input counts and is logged as an override.
 4. **Status file:** use the helper (Section 11) at every step boundary and state change.
-5. **Reporting:** events to the parent only; details in the status file.
+5. **Reporting:** send only the `DOORBELL` line the helper prints, to the parent only; details in the status
+   file. Read and ack the inbox at every step boundary (Section 7.2). Parents: the short-turn rules.
 6. **Long commands:** anything over about 2 minutes runs in the background with a watcher. Never wait inside a
    tool for a human (never AskUserQuestion): to ask Patrick, write the need and end the turn (Section 5.3).
 7. **Unmapped actions:** an outward action the profile doesn't bind is written as a need of kind
    `unmapped_action` with its normalised signature and a proposed category; set `held_for_patrick`, end the turn.
 8. **Decisions:** the rule in Section 8; on a downgraded model, `ESCALATE` on anything unpredicted.
 9. **Repo rules:** the working repo's CLAUDE.md applies, including its check runner and guardrails.
-10. **When done:** set the final state, send the event, stay idle. Never exit; the parent stops you.
+10. **When done:** set the final state, send the doorbell it prints, stay idle. Never exit; the parent stops you.
 
 ### 9.3 Role sections
 
@@ -488,13 +530,17 @@ Coordinators keep the same set (minus authority) under `issues\<item>\`. The lea
 | `status\<name>.heartbeat.json` | a hook (`tools/heartbeat.mjs`), after every tool call | `updated`, `last_tool`, `turn_started` |
 | `status\<name>.log.jsonl` | the helper, one line per change | history: state changes, answered needs, overrides, forge writes |
 
-All three are written only by that session. Splitting the hook's heartbeat from the model's snapshot means they
+Plus, per session, `inbox\<name>.jsonl` (written only by its parent) and `inbox\<name>.ack.json` (only by the
+session), and for a parent `inbox\<name>.seen.json` (the last `updated` read per child) (Section 7.2).
+
+All three status files are written only by that session. Splitting the hook's heartbeat from the model's snapshot means they
 never overwrite each other.
 
 **Liveness comes from `claude agents --json`, not the heartbeat.** The spike showed hooks fire only between tool
 calls, so a single 25-minute command leaves a 25-minute gap (T3). `claude agents --json` shows `status`
 (`busy`/`idle`) and `state` (`working`/`blocked`/`done`) accurately mid-command. The heartbeat records what the
-session last did; the snapshot records progress and needs.
+session last did; the snapshot records progress and needs. The heartbeat never sends a message and is never a
+trigger: parents read it only in the restart protocol and the lease reconcile.
 
 ### 11.2 The helper
 
@@ -505,7 +551,8 @@ node C:\factory\tools\status.mjs answer item-12-t2 n3 --answer "directory_listin
 ```
 
 It validates against the schema, stamps the time, writes atomically (temp file, then rename), and appends the log
-line. `show` prints a readable view for Patrick. `init` creates the snapshot at launch, `need <kind>` adds a need
+line. `init`, `update` and `need` end with `DOORBELL <state> <updated>` or `no doorbell (...)` (Section 7.2;
+`doorbell-states` lists the two sets). `show` prints a readable view for Patrick. `init` creates the snapshot at launch, `need <kind>` adds a need
 (`patrick_gate` and `unmapped_action` also set `held_for_patrick`), and `update --patch '{json}'` replaces whole
 top-level fields (leases, forge writes, live target).
 
@@ -543,8 +590,8 @@ top-level fields (leases, forge writes, live target).
 ```
 
 **`state` values:** `launching`, `planning`, `building`, `checking`, `waiting_resource`, `waiting_decision`,
-`held_for_patrick`, `blocked_env`, `ready_for_integration`, `escalated`, `done`, `failed`, `stopped_handoff`. The
-event list is the same set. `authority.categories` can never contain K, L or M; the helper rejects it.
+`held_for_patrick`, `blocked_env`, `ready_for_integration`, `escalated`, `done`, `failed`, `stopped_handoff`. Only the
+attention states (Section 7.2) ring the parent. `authority.categories` can never contain K, L or M; the helper rejects it.
 
 ### 11.4 Needs, overrides and forge writes
 
@@ -611,14 +658,17 @@ Typical resources (the profile declares the real ones):
    Run `tools/check-gate.mjs`: an ALERT (factory/install merged into the gate) goes to Patrick at once and stops
    further gate merges until he answers; nobody reverts it on their own.
 2. Run `claude agents --json --all` and `ListAgents`; match every session in `state.md` by name. Record live or
-   missing, `status`, `state`, and its status file's `updated`.
+   missing, `status`, `state`, its status file's `updated` and its heartbeat (the one place, with the lease
+   reconcile, where heartbeats are read).
 3. Update the `.parent` files if this orchestrator replaced another (and the `orchestrator_name:` and
-   `orchestrator_id:` lines of `state.md`), then message each live session: "Orchestrator restarted: reply with
-   your current state in one line", with `notify_when_idle`.
+   `orchestrator_id:` lines of `state.md`), then read every child's current file in one pass
+   (`inbox.mjs changed`; the last-read stamps survive in `inbox\<orchestrator>.seen.json`). No "report your
+   state" message: the files are the report.
 4. Apply the missing-session policy (13.2) to anything missing.
 5. Reconcile the machine lease ledger: `node C:\factory\tools\leases.mjs reconcile` with the agents listing, then
    compare the ledger's holders for this effort with the status files.
-6. Re-send anything still outstanding (answers, grants) to sessions that were resumed or relaunched.
+6. Outstanding answers and grants are already in the children's inboxes, which survive a stop. Ring every child
+   with unread entries once: `inbox.mjs due --resend`.
 7. Write a restart report and update `state.md`.
 
 The spike ran this twice, including after killing the orchestrator and a worker; the fresh orchestrator rebuilt the
@@ -666,6 +716,9 @@ notification. The script never registers itself; it carries a commented `Registe
     status\<session>.json
     status\<session>.heartbeat.json
     status\<session>.log.jsonl
+    inbox\<session>.jsonl                    entries for that session, written only by its parent
+    inbox\<session>.ack.json                 the session's ack (and ignored entries), written only by it
+    inbox\<parent>.seen.json                 a parent's last-read status stamp per child, refused entries
     issues\<item>\README.md, state.md, decisions.jsonl    coordinator files (and the item's text if it has no forge issue)
     factory-wt\                              git worktree of branch factory/<effort>: the .factory in force
   efforts\<repo>\adopt\factory-wt\           git worktree of branch factory/adopt (adoption)
@@ -679,14 +732,14 @@ notification. The script never registers itself; it carries a commented `Registe
 
 <repo>\.claude\                              (only what tools/install.mjs writes, on factory/install; category M)
   skills\orchestrate\SKILL.md                the thin launcher: drives the factory's start-effort.mjs
-  settings.json                              only with --with-heartbeat: the heartbeat hook, merged in
+  settings.json                              only with --with-heartbeat: the heartbeat hooks, merged in
 
 C:\factory\                                  (the factory repo, in git, reviewed)
   categories\base.md                         the base categories
   briefs\*.md                                brief templates per role
   skills\*\SKILL.md                          tune-categories and the orchestrated-mode pipeline skills
   templates\orchestrate\SKILL.md             the launcher skill install.mjs renders into a repo
-  tools\status.mjs, heartbeat.mjs, leases.mjs, decisions.mjs, profile.mjs, adopt.mjs, scan.mjs, growth.mjs,
+  tools\status.mjs, heartbeat.mjs, inbox.mjs, leases.mjs, decisions.mjs, profile.mjs, adopt.mjs, scan.mjs, growth.mjs,
        factory-commit.mjs, start-effort.mjs, install.mjs, check-gate.mjs, watchdog.ps1, dry-run.mjs
   schemas\                                   JSON Schemas
 ```
@@ -746,7 +799,19 @@ When an effort closes, its folder is archived outside git and only a summary is 
   `<repo>\.claude\`; tools, briefs and skills still run from the factory. It travels on `factory/install`, which
   only Patrick merges; the integrator's `factory/*` right excludes it (Section 5.8).
 
+- **Communication (D47-D50):** heartbeats never message; only attention states (and a new need) ring the parent,
+  as `DOORBELL <state> <updated>` decided by the helper; receivers act on the current file and drop stale
+  doorbells, many in one pass; instructions go down as inbox entries written only by the `.parent`, read and acked
+  by the child, surviving its stop; at most one outstanding doorbell per child, PAUSE/ABORT/REVOKE sent at once;
+  entries never widen authority; managers keep turns short (Section 7.2).
+
 ## 16. Open items
+
+- **Heartbeat env:** the hook writes only when `FACTORY_SESSION` and `FACTORY_STATUS_DIR` are set, and the launch
+  command (`claude --bg ...`) sets neither today, so launched sessions write no heartbeat yet.
+- **Doorbell race:** a parent skips the doorbell for a busy child, which reads at its next step boundary. If the
+  child had just read and was ending its turn, the entry waits for the parent's next `inbox.mjs due` (every pass,
+  and every attention doorbell from that child starts one).
 
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.
@@ -772,6 +837,7 @@ When an effort closes, its folder is archived outside git and only a summary is 
 | Stop / remove | `claude stop <id>`, `claude rm <id>` (also removes its worktree) |
 | Continue a stopped session | `claude --bg --resume <id>` |
 | Escalate a session's model | `claude --bg --resume <id> --model opus "<launch prompt>"` (forks a copy) |
+| Inbox and doorbells | `node C:\factory\tools\inbox.mjs append <child> --from <parent> --kind <K> ...` / `changed --by <parent>` / `due --by <parent>` / `read <me> --as <me>` / `ack <me> --seq N --as <me>` |
 | Status snapshot | `node C:\factory\tools\status.mjs update ...` / `show <name>` / `answer <name> <need> ...` |
 | Leases | `node C:\factory\tools\leases.mjs <request, release, revoke, reconcile or show> ...` |
 | Factory worktree / commit | `node C:\factory\tools\factory-commit.mjs ensure <repo> --name <effort>` / `lock <repo> --name <effort> --holder <session>` / `commit <repo> --name <effort> --holder <session> -m "..." --push` / `unlock ...` |
