@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteJson, appendLine, readJson, readJsonl, codedError } from './lib/fsutil.mjs';
 import { validate, loadSchema } from './lib/jsonschema.mjs';
+import { signature } from './decisions.mjs';
 
 const SESSION_CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'N'];
 const LOG_TEXT_MAX = 500;
@@ -192,7 +193,7 @@ function main(argv) {
       const cur = readSnapshot(needDir(), name);
       if (!cur) throw codedError('NO_SNAPSHOT', `no snapshot for ${name}`);
       const need = { id: flags.id || `n${Date.now().toString(36)}`, kind: pos[0], question: flags.question, asked_at: new Date().toISOString() };
-      if (typeof flags.signature === 'string') need.signature = flags.signature.trim().toLowerCase().replace(/\s+/g, ' ');
+      if (typeof flags.signature === 'string') need.signature = signature(flags.signature);
       if (typeof flags['proposed-category'] === 'string') need.proposed_category = flags['proposed-category'];
       if (typeof flags['trying-to'] === 'string') need.trying_to = flags['trying-to'];
       const patch = { needs: [...cur.needs, need] };
