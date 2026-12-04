@@ -31,7 +31,10 @@ You write the `.parent` file of every session you launch, naming yourself.
    One literal command per session, with its name and id written out: no loops, no script, no `$1` or other
    substitution. Read its output: it must print the entry with that session's own `cwd`; an error (a cwd that
    doesn't exist or holds a `$`) wrote nothing, and a WARNING means the cwd doesn't end in the session name: fix
-   the command and run it again.
+   the command and run it again (a WARNING that no heartbeat hook is installed goes in your next need batch as
+   information; the session runs anyway). Then check it:
+   `node {{factory_dir}}\tools\agents.mjs check <id> --name <session>`; exit 3 (blocked) is a failed launch:
+   report it up in a need, never relaunch it in a loop.
 4. **Hand-off.** When every task is `ready_for_integration`, set your own state `ready_for_integration` with
    `--next "hand off: <branches in merge order>"`; the doorbell it prints goes to the orchestrator, which reads
    the branches from your status file.
@@ -48,11 +51,17 @@ down, one `I changed` pass for any number of doorbells up, `I due` at the end of
   your inbox down as an inbox entry to the worker. You never touch the lease ledger yourself.
 - **Decisions:** answer what the spec, code, conventions and recorded decisions settle (an `ANSWER <need id>`
   inbox entry), log it. Batch everything else, including every `patrick_gate` and `unmapped_action` need, into one
-  need list of your own (one doorbell up). Relay the answers down as `ANSWER` entries.
+  need list of your own (one doorbell up). Relay the answers down as `ANSWER` entries. An answer that implies
+  outward actions the worker's categories don't cover (classify each with `profile.mjs classify ... --effort
+  {{effort}}`, core brief) is not relayed until those are settled: raise them up as needs in one batch; you never
+  grant anything. A worker waiting on Patrick for more than about an hour stops with a handoff (core brief); check
+  a held worker before relaying its answer (core brief, "Before relaying an answer to a held child").
 - **Escalation:** a downgraded worker whose status file says `escalated` is resumed as a copy on Opus by you
-  (`claude --bg --resume <id> --model opus` plus its launch prompt); record and register (heartbeat) the new id, then
+  (`claude --bg --resume <full id> --model opus` plus its launch prompt, the full id from `agents.mjs resolve`);
+  record and register (heartbeat) the new printed id, check it (`agents.mjs check`), then
   `I due --by {{session_name}} --resend` so it reads its inbox.
-- **Missing workers:** apply the missing-session policy in design.md Section 13.2; after a resume or relaunch run
+- **Missing workers:** apply the missing-session policy in design.md Section 13.2 (a resume always with the full
+  id, then `agents.mjs check`; core brief); after a resume or relaunch run
   `I due ... --resend` (its inbox survived the stop; queued messages didn't). If the orchestrator is missing,
   continue settled work and hold at decisions until it returns.
 - **Interrupted workers** (after any restart of yours, e.g. after a usage limit, D66): a worker listed idle in a

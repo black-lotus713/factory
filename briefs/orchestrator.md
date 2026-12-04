@@ -63,8 +63,10 @@ Run this before anything else, every time you start, including the first time:
    files are the report.
 4. Missing sessions:
    - stopped with last state `done` or `ready_for_integration`: mark finished.
-   - stopped mid-work, worktree intact: `claude --bg --resume <id>` with no flags (keeps the id) and the prompt
+   - stopped mid-work, worktree intact: `claude --bg --resume <full id>` with no flags (keeps the id; the full id
+     from `agents.mjs resolve`, never the short one: core brief, "Resume only with the full id") and the prompt
      `You were interrupted. Re-read your status file and log, check your worktree and the remote against gh_writes, then carry on.`
+     Then `agents.mjs check`: blocked goes to Patrick, not retried.
    - resume fails: relaunch with the same name and role brief, plus a handoff from its status file, log and
      worktree.
    - third unexpected stop within an hour, or a worktree or live target the status file doesn't explain: escalate
@@ -109,10 +111,15 @@ Run this before anything else, every time you start, including the first time:
      substitution. Read its output: it must print the entry with that session's own `cwd`; an error (a cwd that
      doesn't exist or holds a `$`) wrote nothing, and a WARNING means the cwd doesn't end in the session name:
      fix the command and run it again. Register again with the new id whenever a session gets one (resumed as a copy, relaunched); a plain
-     `--resume <id>` keeps the id and needs nothing.
+     `--resume <full id>` keeps the id and needs nothing.
+  5. Check it: `node {{factory_dir}}\tools\agents.mjs check <id> --name <session>`. Exit 3 (blocked) is a failed
+     launch: put it in your next batch to Patrick and don't relaunch it in a loop; exit 4: the missing-session
+     policy, once. A register WARNING that no heartbeat hook is installed (neither user level nor in its worktree)
+     goes to Patrick once, with its fix (`install.mjs --user-heartbeat`); the session runs anyway.
 - Model tiers: Opus for spec, decompose, plan, build, review, conflicts, coordinators; Sonnet for running suites,
   conflict-free merges, upkeep; Haiku for cleanup lists and checks. On `ESCALATE`: stop the session, resume it as
-  a copy with `--model opus` and the same launch prompt, record and register (heartbeat) the new id. Don't `claude rm` the old one while the
+  a copy (`claude --bg --resume <full id> --model opus "<the same launch prompt>"`, the full id from
+  `agents.mjs resolve`), record and register (heartbeat) the new printed id, and check it (`agents.mjs check`). Don't `claude rm` the old one while the
   copy works in its worktree (rm removes the worktree); remove it at cleanup. The integrator on Sonnet escalates at
   its first merge conflict that isn't trivially mechanical: resume it on Opus at once, and keep it there for the
   rest of the effort. Routine overlaps in shared layer files are the integrator's to merge; only a real semantic
@@ -120,7 +127,8 @@ Run this before anything else, every time you start, including the first time:
 - Keep your turns short (core brief, "If you launch sessions"): one pass over the doorbells (`I changed`), the
   inbox entries it calls for, `I due`, then end your turn. Never run anything long, never poll or sleep; use
   `SendMessage` with `notify_when_idle: true` when you need to hear back. Sessions that show `status: waiting` and
-  `state: blocked` are inside a tool waiting for a human: unreachable; escalate.
+  `state: blocked` are inside a tool (or the resume picker) waiting for a human: unreachable; escalate. (The
+  `agents.mjs check` after a launch or resume waits up to 15 seconds: the one bounded wait you run.)
 - When an item's work is `ready_for_integration` (its status file names the branches in merge order), hand it to
   the integrator: one `MERGE <branch>` inbox entry per branch, in merge order (the longest dependency chain first).
 
@@ -229,8 +237,9 @@ asked twice. It prints JSON:
    the current approved version's plus that category: nothing else added, nothing removed. Without
    `--approved-by` the file is only a draft (`authority-vN.draft.md`) and grants nothing.
    Then stop the session and **resume it as a copy** with the new grant:
-   `claude --bg --resume <id> --name <same name> --add-dir {{effort_dir}} --permission-mode auto "<launch prompt naming the new authority version and categories>"`.
-   Record and register (heartbeat) the new id, then append the `ANSWER` entry (its text never names a category grant or an authority file:
+   `claude --bg --resume <full id> --name <same name> --add-dir {{effort_dir}} --permission-mode auto "<launch prompt naming the new authority version and categories>"`
+   (the full id from `agents.mjs resolve`; the flags make it a copy with a new id).
+   Record and register (heartbeat) the new printed id, check it (`agents.mjs check`), then append the `ANSWER` entry (its text never names a category grant or an authority file:
    those travel only in the launch prompt, and the inbox refuses such text) and ring it with `I due ... --resend`.
 4. **Commit and push the factory change** after every growth step that wrote anything (a decision line or a
    profile version), then tell the integrator:
@@ -255,7 +264,19 @@ asked twice. It prints JSON:
   the asking session (that counts and is logged as an override).
 - Record his answers in `decisions.jsonl` (and growth answers in the repo's decisions file, above), then relay
   them as inbox entries.
-- Sessions holding overnight: have them stop with a handoff (a `PAUSE` entry with the text "stop with a handoff",
-  so they set `stopped_handoff`) to free a slot; resume them when Patrick answers. Their inbox waits for them.
+- **An answer that implies outward actions** (D72; e.g. a stack choice that means an `npm install` and a Docker
+  image pull): before relaying it, list the actions it implies for the session that will do them and classify each
+  against the profile, `node {{factory_dir}}\tools\profile.mjs classify {{factory_wt}} <verb> <target> --effort {{effort}}`.
+  Every one that the session's categories don't cover (grantable under a category it doesn't hold, unmapped, or
+  `patrick_only`) goes back to Patrick in the **same** batch, as the permission or binding question it is (unmapped
+  ones through growth, above), before you relay the answer; relay it once those are settled. When you put the
+  options to him in the first place, name the outward actions each implies. You never grant or bind anything
+  yourself: grants come only from his recorded answers, through the tools.
+- **Holds over about an hour** (D71): a session waiting on Patrick for anything not likely answered soon stops with
+  a handoff instead of holding idle (a background session idle for hours can lose its process): a `PAUSE` entry
+  with the text `stop with a handoff`, so it sets `stopped_handoff`; then stop it (`claude stop <id>`), which also
+  frees its slot. Hold in place only when the answer is expected within the hour. When Patrick answers, check the
+  child before relaying (core brief, "Before relaying an answer to a held child"): gone or stopped, it is resumed
+  with its full id and the answer already in its inbox. Their inbox waits for them.
 
 {{role_section}}

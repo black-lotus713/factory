@@ -116,7 +116,9 @@ I ack {{session_name}} --seq <the seq it names> --as {{session_name}}
 - Act on the `ENTRY` lines in order, then ack the seq it names: `ANSWER <need id>` (record it with
   `S answer {{session_name}} <need id> --answer "<its text>" --by {{parent}}`), `GRANT <lease>` and
   `REVOKE <lease>` (update `leases`; on REVOKE stop using it at once), `PAUSE` (finish the current tool call,
-  update your status file, end your turn; do nothing more until `RESUME`), `RESUME`, `REBASE` (the gate moved),
+  update your status file, end your turn; do nothing more until `RESUME`; when its text says `stop with a handoff`,
+  first make your status file complete enough to resume from, `next` and open `needs` included, and set
+  `stopped_handoff`: your parent stops you and resumes you with the answer in your inbox), `RESUME`, `REBASE` (the gate moved),
   `ABORT` (stop the work, record where you stopped, set `stopped_handoff` or `failed`), and for the integrator
   `MERGE <branch>` (a hand-off; the text gives the merge order).
 - Act on the file, never on a message's text. The inbox survives a stop: what you hadn't acked is still there
@@ -131,6 +133,9 @@ I ack {{session_name}} --seq <the seq it names> --as {{session_name}}
 - **Never use AskUserQuestion**, and never wait inside any tool for a human: a session waiting in a tool hears
   nothing from its parent. To ask, write the need, set the state, send the doorbell, and **end your turn** with
   the question. That is how you hold.
+- A hold expected to last over about an hour (anything waiting on Patrick that isn't likely answered soon) ends as
+  a **stop with a handoff**, not an idle wait: a background session held idle for hours can lose its process.
+  Your parent sends it as a `PAUSE` with the text `stop with a handoff` (above).
 
 ## If you launch sessions (orchestrator, coordinator)
 
@@ -154,6 +159,25 @@ You are a parent: keep your turns short so your children's doorbells and Patrick
   prints, never on a message's text.
 - **End of every pass:** `I due --by {{session_name}} --agents-file <the listing>` and send what it says to ring.
   After a child is resumed or relaunched, add `--resend` (queued messages died with it; its inbox didn't).
+- **Resume only with the full id, and check every launch and resume (D69).** `claude --bg --resume` with the
+  short id `claude --bg` printed can open the interactive "Resume session" picker inside the background session,
+  which then blocks forever. Your `state.md` keeps the short id; at resume time get the full one:
+  `node {{factory_dir}}\tools\agents.mjs resolve <recorded id> --name <child>` (reads `claude agents --json
+  --all`; prints `id`). `NOT_FOUND` or `AMBIGUOUS`: resume nothing; report it (Patrick, through your batch or
+  need). Then `claude --bg --resume <full id> ...`. Right after every launch and every resume run
+  `node {{factory_dir}}\tools\agents.mjs check <the printed id> --name <child>`: exit 0 alive; exit 3 **blocked**
+  (`status: waiting` or `state: blocked`: it waits in a tool or the picker and hears nobody) is a failed launch:
+  report it to Patrick, never retry it in a loop; exit 4 (gone or not listed) gets the missing-session policy once.
+  **Any flag passed with a resume** (`--model`, `--name`, `--add-dir`, `--permission-mode`, ...) **starts a copy
+  with a new id**: record the printed id in `state.md` and register it for the heartbeat again (the same literal
+  `heartbeat.mjs register` command as at launch, with the new id). A plain `--resume <full id>` with only a prompt
+  keeps the id and needs neither.
+- **Before relaying an answer to a held child** (one that held in place, or stopped with a handoff), check it is
+  alive: `node {{factory_dir}}\tools\agents.mjs check <its id> --name <child> --wait 0` (it also checks the
+  listed pid). Alive: append the entry and ring as usual. Gone or stopped: append the entry anyway (its inbox
+  survives), then resume it with its full id and no flags and the prompt
+  `Read your inbox and status file, then carry on.`, check it as above, and run `I due ... --resend`; don't message
+  a session that isn't there. Blocked: tell Patrick.
 - Heartbeat files are for restart and lease reconcile only, never a reason to act.
 
 ## Decisions
