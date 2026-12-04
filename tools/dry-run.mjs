@@ -295,6 +295,14 @@ async function launchOrchestrator(orchName, replaces) {
   const runInfo = readJson(RUN_FILE, { orchestrators: [] });
   runInfo.orchestrators.push({ name: orchName, id, launched_at: new Date().toISOString(), replaces: replaces || null });
   writeFileSync(RUN_FILE, JSON.stringify(runInfo, null, 2), 'utf8');
+  // The heartbeat hook finds a bg session only through this registry (D57): name, status dir, id (no cwd: the
+  // orchestrator runs in the main checkout).
+  try {
+    const { register } = await tool('heartbeat.mjs');
+    await register({ home: HOME, name: orchName, statusDir: path.join(EFFORT_DIR, 'status'), id });
+  } catch (err) {
+    log(`heartbeat registration failed (${err.message}); ${orchName} runs without heartbeats`);
+  }
   log(`orchestrator ${orchName} launched: id ${id}`);
   return id;
 }

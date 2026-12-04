@@ -1,17 +1,37 @@
 #!/usr/bin/env node
 // Heartbeat hook. Registered (tools/install.mjs --with-heartbeat) as a PostToolUse hook and as a
 // UserPromptSubmit hook with --turn-start (marks the start of a turn). Reads the hook JSON on stdin and writes
-// <FACTORY_STATUS_DIR>/<FACTORY_SESSION>.heartbeat.json = { updated, last_tool, turn_started }
+// <status dir>/<session name>.heartbeat.json = { updated, last_tool, turn_started }
 // atomically. It records what the session last did; liveness comes from `claude agents --json`.
 // Fixed rule (D48): a heartbeat never sends a message and never touches the status snapshot. Parents read
 // heartbeat files only in restart and lease reconcile, never as a trigger.
-// It must never fail the tool call: every path exits 0, and it writes nothing when the env
-// vars are missing (a session not launched by the factory).
+//
+// Which session (D57): a `claude --bg` session gets no FACTORY_* environment from its launcher, so the hook resolves
+// itself from its hook input against a registry the launchers write, <FACTORY_HOME>\machine\heartbeat-sessions.json
+// (`heartbeat.mjs register`, run by start-effort, the dry run and every parent right after a launch):
+//   1. session_id: the entry whose recorded id (the short id `claude --bg` prints, a prefix of the real id) the
+//      hook's session_id starts with;
+//   2. else cwd: the entry whose recorded cwd (a session's own worktree, <repo>\.claude\worktrees\<name>) is the
+//      hook's cwd or contains it (longest wins). The orchestrator runs in the main checkout, which Patrick's own
+//      sessions share, so it is registered without a cwd: only its id identifies it;
+//   3. else FACTORY_SESSION + FACTORY_STATUS_DIR from the environment (manual runs; no launcher sets them);
+//   4. else nothing is written.
+// FACTORY_HOME comes from --home, the environment, else C:\factory-home.
+// It must never fail the tool call: every hook path exits 0 and writes nothing it can't resolve.
 import path from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteJson, readJson } from './lib/fsutil.mjs';
+import { withLock } from './lib/lock.mjs';
 
+export const DEFAULT_HOME = 'C:\\factory-home';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const ID_RE = /^[0-9a-f][0-9a-f-]{5,}$/i;
+const MAX_ENTRIES = 500;
+
+const homeOf = (home) => path.resolve(home || process.env.FACTORY_HOME || DEFAULT_HOME);
+export const registryPath = (home) => path.join(homeOf(home), 'machine', 'heartbeat-sessions.json');
+const normPath = (p) => path.resolve(String(p)).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
 function readStdin(timeoutMs = 2000) {
   return new Promise((resolve) => {
@@ -43,23 +63,122 @@ export function heartbeat({ statusDir, name, input = {}, now = new Date(), turnS
   return hb;
 }
 
-async function main() {
+// ---------- registry (D57) ----------
+
+export function readRegistry(home) {
+  let r = null;
+  try { r = readJson(registryPath(home), null); } catch { r = null; }
+  return r && Array.isArray(r.entries) ? r : { version: 1, entries: [] };
+}
+
+/**
+ * Record (or update) a launched session: { name, statusDir, cwd?, id? }. One entry per (status dir, name); a later
+ * call keeps fields it doesn't give (register the cwd before a launch, the id after it, or both at once).
+ */
+export async function register({ home, name, statusDir, cwd, id, now = new Date() } = {}) {
+  if (!name || !NAME_RE.test(name)) throw Object.assign(new Error(`invalid session name ${JSON.stringify(name)}`), { code: 'BAD_NAME' });
+  if (!statusDir) throw Object.assign(new Error('status dir is required'), { code: 'BAD_ARGS' });
+  if (id != null && !ID_RE.test(String(id))) throw Object.assign(new Error(`invalid session id ${JSON.stringify(id)}`), { code: 'BAD_ID' });
+  const file = registryPath(home);
+  mkdirSync(path.dirname(file), { recursive: true });
+  return withLock(`${file}.lock`, async () => {
+    const reg = readRegistry(home);
+    const key = `${normPath(statusDir)}|${name}`;
+    const i = reg.entries.findIndex((e) => `${normPath(e.status_dir)}|${e.name}` === key);
+    const prev = i >= 0 ? reg.entries.splice(i, 1)[0] : {};
+    const entry = {
+      name,
+      status_dir: path.resolve(statusDir),
+      cwd: cwd ? path.resolve(cwd) : (prev.cwd ?? null),
+      id: id ? String(id).toLowerCase() : (prev.id ?? null),
+      registered_at: now.toISOString(),
+    };
+    reg.entries.push(entry);
+    if (reg.entries.length > MAX_ENTRIES) reg.entries.splice(0, reg.entries.length - MAX_ENTRIES);
+    atomicWriteJson(file, reg);
+    return entry;
+  });
+}
+
+/** { name, statusDir, by } for this hook input, or null (see the header for the order). */
+export function resolveSession(input = {}, { home, env = process.env } = {}) {
+  const entries = readRegistry(home).entries.filter((e) => e && NAME_RE.test(e.name || '') && e.status_dir);
+  const newest = (list) => list.sort((a, b) => String(b.registered_at).localeCompare(String(a.registered_at)))[0];
+  const sid = typeof input.session_id === 'string' ? input.session_id.toLowerCase() : '';
+  if (sid) {
+    const byId = entries.filter((e) => e.id && sid.startsWith(e.id));
+    if (byId.length) {
+      const best = Math.max(...byId.map((e) => e.id.length));
+      const e = newest(byId.filter((x) => x.id.length === best));
+      return { name: e.name, statusDir: e.status_dir, by: 'session_id' };
+    }
+  }
+  if (typeof input.cwd === 'string' && input.cwd) {
+    const here = normPath(input.cwd);
+    const byCwd = entries.filter((e) => e.cwd && (here === normPath(e.cwd) || here.startsWith(`${normPath(e.cwd)}/`)));
+    if (byCwd.length) {
+      const best = Math.max(...byCwd.map((e) => normPath(e.cwd).length));
+      const e = newest(byCwd.filter((x) => normPath(x.cwd).length === best));
+      return { name: e.name, statusDir: e.status_dir, by: 'cwd' };
+    }
+  }
+  if (env.FACTORY_SESSION && env.FACTORY_STATUS_DIR) return { name: env.FACTORY_SESSION, statusDir: env.FACTORY_STATUS_DIR, by: 'env' };
+  return null;
+}
+
+// ---------- CLI ----------
+
+function flagValue(argv, name) {
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 && i + 1 < argv.length && !argv[i + 1].startsWith('--') ? argv[i + 1] : undefined;
+}
+
+const USAGE = `usage:
+  heartbeat.mjs [--turn-start] [--home H]      the hook (stdin: hook JSON); writes <status dir>\\<name>.heartbeat.json
+  heartbeat.mjs register --name N --status-dir D [--cwd <session worktree>] [--id <printed id>] [--home H]
+      record a launched session so its hook finds it: run right after \`claude --bg\` with the printed id, and
+      --cwd <repo>\\.claude\\worktrees\\<name> for a session launched with --worktree (never for the main checkout)
+  heartbeat.mjs resolve [--home H]             print which session a hook input (stdin) resolves to`;
+
+async function hookMain(argv) {
   try {
     const raw = await readStdin();
     let input = {};
     try { input = raw.trim() ? JSON.parse(raw) : {}; } catch { input = {}; }
-    heartbeat({
-      statusDir: process.env.FACTORY_STATUS_DIR,
-      name: process.env.FACTORY_SESSION,
-      input,
-      turnStart: process.argv.includes('--turn-start'),
-    });
+    const who = resolveSession(input, { home: flagValue(argv, 'home') });
+    if (who) heartbeat({ statusDir: who.statusDir, name: who.name, input, turnStart: argv.includes('--turn-start') });
   } catch {
     // never fail the tool call
   }
   process.exit(0);
 }
 
+async function main(argv) {
+  const cmd = argv[0];
+  if (cmd === 'register') {
+    try {
+      const e = await register({
+        home: flagValue(argv, 'home'), name: flagValue(argv, 'name'), statusDir: flagValue(argv, 'status-dir'),
+        cwd: flagValue(argv, 'cwd'), id: flagValue(argv, 'id'),
+      });
+      console.log(JSON.stringify(e, null, 2));
+      return 0;
+    } catch (err) {
+      console.error(`heartbeat: ${err.code ? `${err.code}: ` : ''}${err.message}`);
+      return 1;
+    }
+  }
+  if (cmd === 'resolve') {
+    const raw = await readStdin();
+    let input = {};
+    try { input = raw.trim() ? JSON.parse(raw) : {}; } catch { input = {}; }
+    console.log(JSON.stringify(resolveSession(input, { home: flagValue(argv, 'home') })));
+    return 0;
+  }
+  if (cmd === 'help' || cmd === '--help') { console.error(USAGE); return 0; }
+  return hookMain(argv);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main();
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, () => { process.exitCode = 0; });
 }
