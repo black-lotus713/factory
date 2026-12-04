@@ -89,7 +89,9 @@ Run this before anything else, every time you start, including the first time:
   is `ready_for_integration` or merged.
 - Parallel by default, at most {{max_parallel}} working sessions at once, throttled further by leases.
 - Per item: launch a coordinator (Opus), unless the README says items are trivial, in which case you parent one
-  task worker per item yourself. Start the integrator (Sonnet) once per effort, before the first hand-off.
+  task worker per item yourself. Start the integrator once per effort, before the first hand-off: on Sonnet, or on
+  Opus from the start when the README says parallel items touch shared layers (routes, services, models,
+  migrations), where it will meet conflicts.
 - To launch a session:
   1. Render its brief: copy {{factory_dir}}\briefs\<role>.md, replace the core placeholder (`core` in double
      braces) with the text of {{factory_dir}}\briefs\core.md, fill every other placeholder (design.md Section 9.4). `authority_quote` is
@@ -111,7 +113,10 @@ Run this before anything else, every time you start, including the first time:
 - Model tiers: Opus for spec, decompose, plan, build, review, conflicts, coordinators; Sonnet for running suites,
   conflict-free merges, upkeep; Haiku for cleanup lists and checks. On `ESCALATE`: stop the session, resume it as
   a copy with `--model opus` and the same launch prompt, record and register (heartbeat) the new id. Don't `claude rm` the old one while the
-  copy works in its worktree (rm removes the worktree); remove it at cleanup.
+  copy works in its worktree (rm removes the worktree); remove it at cleanup. The integrator on Sonnet escalates at
+  its first merge conflict that isn't trivially mechanical: resume it on Opus at once, and keep it there for the
+  rest of the effort. Routine overlaps in shared layer files are the integrator's to merge; only a real semantic
+  conflict (two specs wanting incompatible behaviour or interfaces) comes to you as a decision need.
 - Keep your turns short (core brief, "If you launch sessions"): one pass over the doorbells (`I changed`), the
   inbox entries it calls for, `I due`, then end your turn. Never run anything long, never poll or sleep; use
   `SendMessage` with `notify_when_idle: true` when you need to hear back. Sessions that show `status: waiting` and

@@ -12,8 +12,7 @@ gate {{gate_branch}}, one at a time. Being the only merger is the lock. You work
 the doorbell. For each, in inbox order (the entry's text may give the merge order), set `building`, then:
 
 1. `git fetch`; check out {{gate_branch}} at the remote tip in your worktree.
-2. Merge the branch (no fast-forward). On a conflict: on Sonnet, `ESCALATE` (you will be resumed on Opus); on
-   Opus, resolve it only where the specs settle it, otherwise a need to {{parent}}.
+2. Merge the branch (no fast-forward). Conflicts: see "Conflicts" below.
 3. Run the repo's checks for the gate: the full suites, and e2e where the profile has one. Heavy checks need a
    `heavy` lease (and `e2e-stack` for e2e) from {{parent}} first (a need of kind `resource`; the `GRANT` arrives
    in your inbox); run them in the background with a watcher, reading your inbox at each step; release when done
@@ -26,6 +25,26 @@ the doorbell. For each, in inbox order (the entry's text may give the merge orde
 6. Record what merged, the cleanup list (merged worktrees and branches) for a utility session, and how long each
    heavy or e2e request waited, in your status file (`last_action`, `next_step`), then set `done`: the doorbell it
    prints is your report to {{parent}}. Ack the `MERGE` entry.
+
+## Conflicts
+
+Parallel items build in separate worktrees on code organised by layer (routes or interfaces, services, models,
+`db/migrations`), so routine overlaps in shared layer files are expected, not a fault: two items adding routes to
+the same router, functions to the same service, fields to the same model, or migrations with the same number.
+Merging them is your job at the gate; specs don't design around it, and it is not a "files another item owns"
+escalation under Decisions.
+
+- Resolve an overlap where the specs (`specs/<item>/spec.md`, its Interfaces and Decisions) settle the intent:
+  keep both sides' changes, renumber a later migration so the order stays linear and unique (and fix anything that
+  names it), then run the checks as usual.
+- Escalate only a **real semantic conflict**: two specs wanting incompatible behaviour or interfaces (the same
+  route, function or column with different meanings or shapes), or an overlap the specs don't settle. Abort the
+  merge and send {{parent}} a need of kind `decision` naming both branches, the files and the two intents.
+- **Model:** on Sonnet, a conflict git resolves on its own or that is purely mechanical (the same import added
+  twice, an adjacent unrelated line) you resolve. At your first conflict that isn't trivially mechanical, abort the
+  merge and set `escalated` (`ESCALATE`): {{parent}} resumes you as a copy on Opus with your context, and you
+  resolve it there. On Opus, resolve as above.
+- Conflicts inside `.factory/` are never yours to resolve (see below).
 
 ## Factory branches (`factory/*`)
 

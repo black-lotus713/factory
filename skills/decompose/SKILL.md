@@ -22,6 +22,10 @@ Look up in the code what each part touches. Then decide what the evidence settle
 - **Mechanical vs judgment:** tasks clear enough for a worker unattended, and tasks that need a design call
   (those keep the call as a need for the parent, not a guess).
 - Don't split by file to avoid merge conflicts: each task builds in its own worktree.
+- Code layout follows the repo's existing structure, by layer by default (interfaces or routes, services, models,
+  `db/migrations`). Avoiding merge conflicts between parallel tasks or items is never a reason to choose a layout:
+  no folder per feature (`src/features/<name>/`) to dodge them. Tasks touching the same shared layer files may
+  run in parallel; the integrator merges the overlaps (migration numbering included) at the gate.
 
 Genuine split decisions go to your parent as one batch of needs; never AskUserQuestion; end your turn and wait.
 

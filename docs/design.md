@@ -72,7 +72,7 @@ Patrick
 | Coordinator | Orchestrator | Opus | One item: spec, decompose if needed, task workers, hand-off to the integrator. Keeps its own README, state and decision log. Asks the orchestrator for leases. Batches decisions. Never works | Every task is `ready_for_integration` and handed off |
 | Spec session | Coordinator | Opus | Follows the factory's `write-spec` skill, sending its open decisions to the coordinator as **one batch** instead of asking a person. Writes `specs/<item>/spec.md` on the item's branch | Spec is Ready and pushed |
 | Task worker | Coordinator | Opus (Sonnet for mechanical tasks) | Plans its own task by `write-plan` if it has no plan, then builds it by `worker-session`. End checks on the files its plan names | End checks green, branch pushed, `ready_for_integration` |
-| Integrator | Orchestrator | Sonnet, resumed on Opus for conflicts | One standing session per effort. Merges one branch at a time into the gate (being the only merger is the lock). Runs the profile's full and `heavy` checks, closes issues, keeps the repo's baselines and ratchets (category I). Hands cleanup lists to utility sessions. Reports how long each heavy or e2e request waited | Never during an effort |
+| Integrator | Orchestrator | Sonnet, resumed on Opus at its first merge conflict that isn't trivially mechanical; Opus from the start when the README says parallel items touch shared layers | One standing session per effort. Merges one branch at a time into the gate (being the only merger is the lock). Resolves routine overlaps in shared layer files (routes, services, models, migration renumbering) where the specs settle intent; only a real semantic conflict goes to the orchestrator as a decision (D68). Runs the profile's full and `heavy` checks, closes issues, keeps the repo's baselines and ratchets (category I). Hands cleanup lists to utility sessions. Reports how long each heavy or e2e request waited | Never during an effort |
 | Utility | Orchestrator | Haiku | One job scoped by a list (cleanup, log summary, check) | Its list is done; anything off the list is `ESCALATE` |
 
 Coordinators are the "mini orchestrator" pattern: same rules one level down. Messages go up one level at a time
@@ -86,8 +86,8 @@ Each session is started with `--model` and `--effort`.
 
 | Model | Work | Why |
 |---|---|---|
-| Opus | spec, decompose, plan, build, code review, merge conflicts, coordinators, orchestrator | judgment; mistakes are expensive |
-| Sonnet | running suites or e2e and sorting failures against the repo's known-flake list, conflict-free merges, state and doc upkeep | procedural, clear pass/fail signals |
+| Opus | spec, decompose, plan, build, code review, merge conflicts (the integrator once it meets one that isn't trivially mechanical, or from the start when parallel items touch shared layers), coordinators, orchestrator | judgment; mistakes are expensive |
+| Sonnet | running suites or e2e and sorting failures against the repo's known-flake list, conflict-free or trivially mechanical merges, state and doc upkeep | procedural, clear pass/fail signals |
 | Haiku | worktree and branch cleanup, log summaries, "is X still true" checks | mechanical, easy to undo |
 
 **Escalation:** a downgraded session that meets anything its brief didn't predict (a real test failure, a
@@ -101,6 +101,13 @@ claude --bg --resume <id> --model opus "<launch prompt>"
 The spike showed this forks the conversation with full context onto the new model under a new id (T7). The
 orchestrator records the new id and removes the old session with `claude rm` once the copy no longer needs the
 worktree (`claude rm` also removes the session's worktree, which the copy is still working in).
+
+**The integrator and conflicts (D68):** code is organised by layer, never per feature to dodge conflicts, so
+parallel items overlap in shared layer files as a matter of course; the integrator merges those overlaps
+(including renumbering migrations) where the specs settle intent, and escalates to the orchestrator only a real
+semantic conflict. It runs on Sonnet and sets `escalated` at its first merge conflict that isn't trivially
+mechanical; the orchestrator resumes it on Opus as above and keeps it there. When the effort README says parallel
+items touch shared layers, the orchestrator may launch it on Opus from the start.
 
 ## 5. Authority
 

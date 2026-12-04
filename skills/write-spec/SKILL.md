@@ -24,7 +24,11 @@ options with their sources.
 
 ## 3. Settle, then batch the rest
 
-Decide everything the item, the code and the conventions settle, each with its reason. The rest are **genuine
+Decide everything the item, the code and the conventions settle, each with its reason. Where the spec says where
+code goes, it follows the repo's existing structure, organised by layer by default (for example interfaces or
+routes, services, models, `db/migrations`). Avoiding merge conflicts with parallel items is never a reason to
+choose a layout: no folder per feature (`src/features/<name>/`) to dodge them. Parallel items build in separate
+worktrees and the integrator merges overlaps in shared files, migration numbering included. The rest are **genuine
 design decisions**: the problem in the user's terms, behaviour (including empty, loading and error states and
 edge cases), design, scope (in and out), acceptance criteria (each provable by a named check), dependencies.
 

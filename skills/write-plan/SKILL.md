@@ -26,6 +26,11 @@ the evidence can't settle, visible from outside, hard to undo) goes to your pare
 `decision` with options and a recommendation; `waiting_decision`; end your turn; never AskUserQuestion. An answer
 that would change `spec.md` (behaviour, scope, an interface) is not yours: escalate it as such.
 
+New files go where the repo's existing structure puts them, by layer by default (interfaces or routes, services,
+models, `db/migrations`). Avoiding merge conflicts with parallel tasks is never a reason to choose a location: no
+folder per feature (`src/features/<name>/`) to dodge them; edit the shared layer files and take the next migration
+number as you see it; the integrator merges overlaps and renumbers at the gate.
+
 ## 4. Write and commit
 
 Beside the task spec, `NN-<task>.plan.md` (or `specs/<item>/plan.md` for an unsplit change): decisions with
