@@ -54,13 +54,19 @@ node "F/tools/start-effort.mjs" <repo> --effort <name> --readme <readme file> --
 
 (add `--gate <branch>`, `--base factory/adopt` as Patrick said). It checks the repo is adopted (`NOT_ADOPTED`:
 tell Patrick to adopt it with the tune-categories skill first), creates the effort folder and the factory
-worktree, renders the authority file (K, L and M refused), the orchestrator brief, the `.parent` file and
-`state.md`, and prints them with the launch command. Show Patrick the authority file's text and the command.
-If it reports the folder is not trusted, give him the trust steps it prints.
+worktree, renders the authority file as a **draft** (`authority-vN.draft.md`, K, L and M refused), the
+orchestrator brief, the `.parent` file and `state.md`, and prints them with the launch command. Show Patrick the
+draft's full text (printed between the draft markers) and the command. If it reports the folder is not trusted,
+give him the trust steps it prints. If it prints a WARNING that this repo's installed orchestrate skill differs
+from the factory's, or an ALERT about the gate, show it to Patrick as printed (it does not stop the start).
 
 ## 4. Launch on Patrick's go
 
-When Patrick approves, run the same command without `--print`. It launches the orchestrator with `claude --bg`
-from the main checkout, with its brief as a file and no quotes in the prompt, and records the id in `state.md`.
+Only when Patrick says go, run the same command with `--approve` instead of `--print`. `--approve` turns exactly
+the draft he was shown into the immutable `authority-vN.md` (with `approved_by` and `approved_at`); if the draft
+changed since (`DRAFT_CHANGED`, `STALE_DRAFT`), go back to step 3 and show him the new one. Never pass
+`--approve` without his go. The launch refuses without an approved authority file. It launches the orchestrator
+with `claude --bg` from the main checkout, with its brief as a file and no quotes in the prompt, and records the
+id in `state.md`.
 Tell Patrick the id and how to watch: `claude attach <name>-orch`. You are done; the orchestrator is now his
 voice for the effort.

@@ -141,7 +141,7 @@ async function adoptRepo() {
   const { ensureWorktree, commitFactory, acquireConfigLease, releaseConfigLease } = await tool('factory-commit.mjs');
   const wt = ensureWorktree(REPO, { name: 'adopt', base: 'gate', home: HOME });
   const holder = 'dryrun-setup';
-  const lock = await acquireConfigLease(wt.worktree, { holder, home: HOME, base: 'gate' });
+  const lock = await acquireConfigLease(wt.worktree, { holder, home: HOME, base: 'gate', pid: process.pid }); // D44
   log(`lease ${lock.resource} held by ${holder} (sync: ${lock.sync.action})`);
   try {
     const { adopt } = await tool('adopt.mjs');
@@ -256,9 +256,14 @@ async function setupEffort(orchName) {
 
   await factoryWorktree();
   const { loadProfile, renderAuthority, writeAuthorityVersion, loadAuthority } = await tool('profile.mjs');
-  if (!loadAuthority(EFFORT_DIR)) {
+  // Patrick running the dry run is his go on its fixed grants (D41): the version is written approved. An older,
+  // unapproved version is never launched: it gets a new, approved one.
+  const prev = loadAuthority(EFFORT_DIR);
+  if (!prev?.approved) {
     const cur = loadProfile(FACTORY_WT);
-    const text = renderAuthority(cur.profile, { effort: EFFORT, version: 1, grants: GRANTS, profile_version: cur.version });
+    const text = renderAuthority(cur.profile, {
+      effort: EFFORT, version: (prev?.version || 0) + 1, grants: GRANTS, profile_version: cur.version, approved_by: 'patrick',
+    });
     const w = writeAuthorityVersion(EFFORT_DIR, text);
     log(`authority: ${w.path}`);
   }

@@ -7,22 +7,31 @@
 //   2. The effort folder <FACTORY_HOME>\efforts\<repo>\<effort>\ (README.md from --readme, briefs, sessions, status,
 //      issues, decisions.jsonl) and its factory worktree (tools/factory-commit.mjs ensure; branch factory/<effort>).
 //   3. Authority: rendered from the worktree's profile plus Patrick's per-effort grants (K, L and M are never
-//      grantable; the orchestrator holds no category). An existing version with the same grants is reused;
-//      different grants before the launch write the next version (versions are never edited).
+//      grantable; the orchestrator holds no category). An approved version with the same grants is reused;
+//      otherwise the next version is written as a DRAFT (authority-vN.draft.md: not a version, not hashed).
+//      --approve (the skill passes it only after Patrick's go) turns exactly the draft he was shown into the
+//      immutable authority-vN.md with approved_by/approved_at (D41). The launch refuses without that.
 //   4. The orchestrator brief (briefs/orchestrator.md with briefs/core.md), sessions\<name>.parent and state.md.
 //   5. Trust (spike T1: ~/.claude.json, fails closed), then `claude --bg ...` from the main checkout, with the brief
 //      as a file and no quotes in the prompt. --print does 1-4 and prints the launch command instead (no session).
+// Warnings (never refusals): the repo's installed .claude/skills/orchestrate/SKILL.md differs from this factory's
+// rendering (diff shown; D42), and the gate holds factory/install commits (tools/check-gate.mjs; an ALERT, D43).
 //
 // Writes nothing in the repo's main checkout (git's worktree list only) and never touches `.factory` (no lease).
 // Launching starts a REAL background Claude Code session, which costs money: Patrick runs it.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { codedError } from './lib/fsutil.mjs';
 import { ensureWorktree, factoryWorktreePath, factoryBranch, factoryHome } from './factory-commit.mjs';
-import { loadProfile, loadAuthority, renderAuthority, writeAuthorityVersion, PATRICK_ONLY } from './profile.mjs';
+import {
+  loadProfile, loadAuthority, renderAuthority, PATRICK_ONLY, writeAuthorityDraft, loadAuthorityDraft, approveAuthorityDraft,
+  authorityDraftPath,
+} from './profile.mjs';
+import { renderSkill, SKILL_PATH } from './install.mjs';
+import { checkGate, alertText } from './check-gate.mjs';
 
 /** The base factory: FACTORY_DIR if set, else the folder this script lives in (C:\factory). */
 export const factoryDir = () => path.resolve(process.env.FACTORY_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -152,6 +161,40 @@ export function launchArgs({ name, effortDir, home, prompt, model = 'opus', effo
 /** The session id from `claude --bg` output (`backgrounded · <id> · <name>`), or null. */
 export const launchedId = (out) => (String(out).match(/backgrounded\W+([0-9a-f]{6,})/i) || [])[1] || null;
 
+// ---------- the installed launcher (D42) ----------
+
+/**
+ * Compare the repo's installed launcher (main checkout, .claude/skills/orchestrate/SKILL.md) with this factory's
+ * rendering. Returns { status: 'same' | 'missing' | 'different', file, diff }. Warns only; never refuses.
+ */
+export function checkInstalledSkill(repo, { factory = factoryDir() } = {}) {
+  const file = path.join(repo, ...SKILL_PATH.split('/'));
+  if (!existsSync(file)) return { status: 'missing', file, diff: '' };
+  const lf = (t) => t.replace(/\r\n/g, '\n');
+  const installed = lf(readFileSync(file, 'utf8'));
+  const expected = lf(renderSkill({ factory }));
+  if (installed === expected) return { status: 'same', file, diff: '' };
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'factory-skill-'));
+  try {
+    writeFileSync(path.join(tmp, 'installed'), installed, 'utf8');
+    writeFileSync(path.join(tmp, 'factory'), expected, 'utf8');
+    const r = run('git', ['diff', '--no-index', '--no-color', '--', 'installed', 'factory'], { cwd: tmp });
+    return { status: 'different', file, diff: r.out || '(texts differ)' };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+export function skillWarning(check) {
+  if (check.status === 'same') return '';
+  if (check.status === 'missing') {
+    return `WARNING: ${check.file} is not installed in the main checkout (tools/install.mjs, then Patrick merges factory/install).`;
+  }
+  return [`WARNING: ${check.file} differs from this factory's launcher (${factoryDir()}).`,
+    'Re-run tools/install.mjs to update factory/install, then Patrick merges it. Not refused. Diff (installed -> factory):',
+    check.diff].join('\n');
+}
+
 // ---------- the effort ----------
 
 /** The repo's main checkout (from any of its worktrees). */
@@ -270,41 +313,83 @@ export function prepareEffort(repoArg, opts = {}) {
   const profile = loadProfile(wt.worktree);
   if (!profile) throw codedError('NOT_ADOPTED', `no profile in ${path.join(wt.worktree, '.factory')}: adopt the repo first`);
 
-  // 3. authority
+  // 3. authority: an approved version with the same grants is reused; otherwise a draft of the next version.
+  // Only --approve (after Patrick's go) makes the draft he was shown a version (D41). An unapproved (older) version
+  // is never reused: it needs a new, approved version.
   let authority = loadAuthority(effortDir);
-  let wroteAuthority = false;
-  if (opts.grants !== undefined && (!authority || !sameGrants(authority.data.grants, opts.grants))) {
+  let draft = loadAuthorityDraft(effortDir);
+  let wroteDraft = false;
+  let approvedNow = false;
+  const reusable = authority?.approved && (opts.grants === undefined || sameGrants(authority.data.grants, opts.grants));
+  if (opts.grants !== undefined && !reusable) {
     const text = renderAuthority(profile.profile, {
       effort, version: (authority?.version || 0) + 1, grants: opts.grants, profile_version: profile.version,
     });
-    writeAuthorityVersion(effortDir, text);
-    authority = loadAuthority(effortDir);
-    wroteAuthority = true;
+    const lf = (t) => t.replace(/\r\n/g, '\n');
+    if (!draft || lf(draft.text) !== lf(text)) {
+      if (opts.approve) {
+        // Never approve a text Patrick has not seen. Nothing is written either, so a retried --approve can't
+        // approve it: only --print writes a draft (the one Patrick is shown).
+        throw codedError('DRAFT_CHANGED', `the authority draft ${authorityDraftPath(effortDir, (authority?.version || 0) + 1)} is new or changed `
+          + '(grants or profile differ from the draft shown): run with --print, show Patrick the draft, then --approve');
+      }
+      writeAuthorityDraft(effortDir, text);
+      wroteDraft = true;
+      draft = loadAuthorityDraft(effortDir);
+    }
+  } else if (reusable && draft) {
+    rmSync(draft.path, { force: true }); // superseded: the approved version with these grants stands
+    draft = null;
   }
-  if (!authority) throw codedError('NO_AUTHORITY', `no authority file in ${effortDir}: pass Patrick's grants (--grants or --grants-file)`);
+  if (opts.approve && draft) {
+    if (draft.data.profile_version !== profile.version) {
+      throw codedError('STALE_DRAFT', `${draft.path} was rendered from profile v${draft.data.profile_version}, now v${profile.version}: run with --print and show Patrick the new draft`);
+    }
+    approveAuthorityDraft(effortDir, { by: opts.approvedBy || 'patrick', expectText: draft.text });
+    authority = loadAuthority(effortDir);
+    draft = null;
+    approvedNow = true;
+  } else if (opts.approve && !authority?.approved) {
+    throw codedError('NO_DRAFT', `nothing to approve in ${effortDir}: pass Patrick's grants (--grants or --grants-file) and --print first`);
+  }
+  if (!authority && !draft) throw codedError('NO_AUTHORITY', `no authority file in ${effortDir}: pass Patrick's grants (--grants or --grants-file)`);
+  // The brief names the file the orchestrator will run under: the approved version, or the draft's final path.
+  const inForce = draft ? { path: draft.finalPath, data: draft.data } : authority;
+  const approved = !draft && !!authority?.approved;
 
   // 4. brief, parent, state
   const briefPath = path.join(effortDir, 'briefs', `${name}.md`);
   const vars = orchestratorVars({
-    name, effort, repoName, repoDir: repo, effortDir, home, worktree: wt.worktree, profile, authority,
-    gate, main: opts.main || 'main', maxParallel: opts.maxParallel || 3, roleSection: roleSectionFor({ effortDir, authority }),
+    name, effort, repoName, repoDir: repo, effortDir, home, worktree: wt.worktree, profile, authority: inForce,
+    gate, main: opts.main || 'main', maxParallel: opts.maxParallel || 3, roleSection: roleSectionFor({ effortDir, authority: inForce }),
   });
   writeFileSync(briefPath, renderBrief('orchestrator', vars), 'utf8');
   writeFileSync(path.join(effortDir, 'sessions', `${name}.parent`), 'patrick\n', 'utf8');
   if (!existsSync(stateFile)) writeFileSync(stateFile, initialState(name, effort, repoName), 'utf8');
   mkdirSync(path.join(home, 'machine'), { recursive: true });
 
-  const prompt = launchPrompt({ name, effort, repo: repoName, authorityPath: authority.path, briefPath });
+  const prompt = launchPrompt({ name, effort, repo: repoName, authorityPath: inForce.path, briefPath });
   const args = launchArgs({ name, effortDir, home, prompt });
+  // Warnings only (D42, D43).
+  const skill = checkInstalledSkill(repo, { factory: opts.factory });
+  let gateCheck;
+  try { gateCheck = checkGate(repo, { gate, main: opts.main || 'main', remote }); } catch (err) { gateCheck = { ok: true, skipped: `check failed: ${err.message}` }; }
   return {
     repo, repoName, effort, name, home, effortDir, worktree: wt.worktree, branch: wt.branch, profile: profile.path,
-    authority: authority.path, wroteAuthority, grants: authority.data.grants, brief: briefPath, state: stateFile,
+    authority: inForce.path, approved, approvedNow, draft: draft ? draft.path : null, wroteDraft,
+    grants: inForce.data.grants, brief: briefPath, state: stateFile,
     readme: existsSync(readmeFile) ? readmeFile : null, trusted: isTrusted(repo), args, command: commandLine(args), cwd: repo,
+    skill, gateCheck, gateAlert: alertText(gateCheck, { gate }),
   };
 }
 
 /** Step 5: launch the prepared orchestrator. Fails closed on trust; records the id in state.md. Returns the id. */
 export function launchOrchestrator(prep) {
+  // Never without an approved authority file (D41): re-checked from disk, not only from prep.
+  const current = loadAuthority(prep.effortDir);
+  if (!prep.approved || prep.draft || !current?.approved || current.path !== prep.authority) {
+    throw codedError('NOT_APPROVED', `no approved authority file for this launch (${prep.draft || prep.authority}): show Patrick the draft and run with --approve after his go`);
+  }
   if (!prep.readme) throw codedError('NO_README', `${path.join(prep.effortDir, 'README.md')} is missing: the effort's goal, scope and items (--readme)`);
   if (prep.trusted !== true) throw codedError('NOT_TRUSTED', trustInstructions(prep.repo));
   const r = claude(prep.args, { cwd: prep.repo });
@@ -334,12 +419,17 @@ function parseArgs(argv) {
 }
 
 const USAGE = `usage:
-  start-effort.mjs <repo> --effort E [--grants '<json>' | --grants-file F] [--readme F] [--name N]
+  start-effort.mjs <repo> --effort E [--grants '<json>' | --grants-file F] [--readme F] [--name N] [--approve]
                    [--base B] [--gate gate] [--main main] [--remote origin] [--max-parallel 3] [--home H] [--print]
     Checks the repo is adopted, creates <FACTORY_HOME>\\efforts\\<repo>\\E\\ (README.md from --readme) and the factory
     worktree (factory/E from B, default the gate), renders authority from Patrick's grants (role -> categories;
     K, L and M never; reused if unchanged), the orchestrator brief, .parent and state.md, then launches
     claude --bg from the repo's main checkout. --print: everything but the launch; prints the command.
+    Authority: a new or changed authority is written as a DRAFT (authority-vN.draft.md); --approve (only after
+    Patrick's go on that draft) makes it the immutable authority-vN.md with approved_by/approved_at. The launch
+    refuses without an approved authority. --approved-by (default patrick).
+    Warns (never refuses) when the repo's installed orchestrate skill differs from this factory's, and ALERTs when
+    the gate holds factory/install commits (tools/check-gate.mjs).
     Launching starts a real background session (costs money).`;
 
 async function main(argv) {
@@ -352,6 +442,7 @@ async function main(argv) {
   const prep = prepareEffort(pos[0], {
     effort: str('effort'), name: str('name'), grants, readme: str('readme'), base: str('base'), gate: str('gate'),
     main: str('main'), remote: str('remote'), home: str('home'), maxParallel: str('max-parallel') ? Number(str('max-parallel')) : undefined,
+    approve: flags.approve === true, approvedBy: str('approved-by'),
   });
   const lines = [
     `factory:        ${factoryDir()}`,
@@ -360,7 +451,9 @@ async function main(argv) {
     `README:         ${prep.readme || 'MISSING (pass --readme <file>)'}`,
     `factory wt:     ${prep.worktree} (${prep.branch})`,
     `profile:        ${prep.profile}`,
-    `authority:      ${prep.authority}${prep.wroteAuthority ? ' (new: Patrick approves it before the launch)' : ''}`,
+    prep.draft
+      ? `authority:      DRAFT ${prep.draft} (becomes ${prep.authority} only with --approve, after Patrick's go)`
+      : `authority:      ${prep.authority}${prep.approvedNow ? ' (approved now)' : prep.approved ? ' (approved)' : ' (NOT approved)'}`,
     `grants:         ${JSON.stringify(prep.grants)}`,
     `brief:          ${prep.brief}`,
     `state:          ${prep.state}`,
@@ -370,6 +463,10 @@ async function main(argv) {
     `  ${prep.command}`,
   ];
   console.log(lines.join('\n'));
+  if (prep.draft) console.log(`\n----- authority draft (show Patrick) -----\n${readFileSync(prep.draft, 'utf8').trimEnd()}\n----- end of draft -----`);
+  const warn = skillWarning(prep.skill);
+  if (warn) console.log(`\n${warn}`);
+  if (prep.gateAlert) console.log(`\n${prep.gateAlert}`);
   if (flags.print === true) {
     if (prep.trusted !== true) console.log(trustInstructions(prep.repo, 'start the effort'));
     return 0;

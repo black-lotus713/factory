@@ -581,6 +581,7 @@ function main(argv) {
       });
       if (effortDir) {
         const w = by ? writeAuthorityVersion(effortDir, text) : writeAuthorityDraft(effortDir, text);
+        if (by) try { unlinkSync(authorityDraftPath(effortDir, w.version)); } catch { /* no draft of this version */ }
         console.log(by ? `wrote ${w.path} (approved by ${by})` : `wrote draft ${w.path} (not a version until approved)`);
       } else {
         process.stdout.write(text);
