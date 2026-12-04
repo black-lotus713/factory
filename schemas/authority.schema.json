@@ -35,6 +35,16 @@
       "description": "The integrator's right to merge factory branches into the gate: factory/* whose change is all .factory/, never factory/install (the repo's .claude launcher, category M, merged only by Patrick). Exactly this value.",
       "const": { "integrator": { "branches": ["factory/*"], "except": ["factory/install"], "paths": [".factory/"] } }
     },
+    "approved_by": {
+      "description": "Who approved this version (start-effort --approve after Patrick's go; growth: Patrick's recorded answer, D25). Together with approved_at; a file without both is a draft or an older file and is never launched.",
+      "type": "string",
+      "minLength": 1
+    },
+    "approved_at": {
+      "description": "When it was approved (ISO date-time; checked fully in code).",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}"
+    },
     "repo_categories": {
       "description": "The repo categories declared by the profile this file was rendered from. A grant may name only these beyond A-J and N.",
       "type": "array",

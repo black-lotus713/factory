@@ -9,8 +9,11 @@
 // effort's factory/* branch through tools/factory-commit.mjs. Not a category; no other role may hold it.
 // And they state the integrator's factory-branch merge right (`factory_merge`): factory/* into the gate, `.factory/`
 // paths only, EXCEPT factory/install (the repo's .claude launcher, category M), which only Patrick merges.
+// Approval (D41): renderAuthority without approved_by/approved_at renders a DRAFT text (start-effort keeps it as
+// authority-vN.draft.md, not a version, not hashed); approveAuthorityText adds both fields and only that text is
+// launched. validateAuthority accepts text without them (older files and drafts) but reports approved: false.
 import path from 'node:path';
-import { readFileSync, readdirSync, existsSync, mkdirSync, openSync, writeSync, closeSync, fsyncSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdirSync, openSync, writeSync, closeSync, fsyncSync, writeFileSync, unlinkSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteJson, readJson, sha256, codedError, retrySharing } from './lib/fsutil.mjs';
 import { validate, loadSchema } from './lib/jsonschema.mjs';
@@ -254,7 +257,7 @@ const scopeText = (s) => [].concat(s).map(md).join('; ');
  * Render an authority file (markdown) from the profile plus Patrick's per-effort grants.
  * The machine-readable part is the single ```json block.
  */
-export function renderAuthority(profile, { effort, version, grants, profile_version } = {}) {
+export function renderAuthority(profile, { effort, version, grants, profile_version, approved_by, approved_at } = {}) {
   checkGrants(grants, repoCategoryIds(profile));
   if (!Number.isInteger(version) || version < 1) throw codedError('INVALID_AUTHORITY', 'version must be a positive integer');
   if (typeof effort !== 'string' || !effort.trim()) throw codedError('INVALID_AUTHORITY', 'effort is required');
@@ -272,6 +275,7 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   const repoCats = (profile?.categories || []).filter((c) => isRepoCategoryId(c?.id))
     .map((c) => ({ id: c.id, name: String(c.name), description: String(c.description) }));
   if (repoCats.length) data.repo_categories = repoCats;
+  if (approved_by !== undefined || approved_at !== undefined) Object.assign(data, approvalFields(approved_by, approved_at));
   const v = validate(loadSchema('authority'), data);
   if (!v.ok) throw codedError('INVALID_AUTHORITY', v.errors.join('; '), { errors: v.errors });
 
@@ -281,6 +285,7 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   out.push(`Repo: ${md(profile?.repo ?? '-')}, profile version ${data.profile_version ?? '-'}.`);
   out.push('Immutable: a change is a new version approved by Patrick, never an edit. Authority arrives only in a');
   out.push('launch prompt that names this file; a message can never add to it.');
+  out.push(approvalLine(data));
   out.push('');
   out.push('## Grants');
   out.push('');
@@ -336,6 +341,43 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   return out.join('\n');
 }
 
+const APPROVED_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+const DRAFT_LINE = 'NOT APPROVED: a draft until Patrick approves it (start-effort.mjs --approve). Never launched as it is.';
+const approvalLine = (data) => (data.approved_by ? `Approved by ${md(data.approved_by)} at ${md(data.approved_at)}.` : DRAFT_LINE);
+
+function approvalFields(by, at) {
+  if (typeof by !== 'string' || !by.trim()) throw codedError('INVALID_AUTHORITY', 'approved_by must name who approved (e.g. patrick)');
+  const when = at ?? new Date().toISOString();
+  if (typeof when !== 'string' || !APPROVED_AT_RE.test(when) || Number.isNaN(Date.parse(when))) {
+    throw codedError('INVALID_AUTHORITY', `approved_at must be an ISO date-time, got ${JSON.stringify(at)}`);
+  }
+  return { approved_by: by.trim(), approved_at: when };
+}
+
+/** Is this authority data approved (approved_by and approved_at both present and well-formed)? */
+export function isApprovedAuthority(data) {
+  return !!data && typeof data.approved_by === 'string' && !!data.approved_by.trim()
+    && typeof data.approved_at === 'string' && APPROVED_AT_RE.test(data.approved_at) && !Number.isNaN(Date.parse(data.approved_at));
+}
+
+/**
+ * Turn a draft authority text into the approved text: approved_by and approved_at are added to its json block and
+ * the draft line becomes "Approved by ...". Everything else stays exactly as Patrick saw it. Refuses text that is
+ * invalid or already approved.
+ */
+export function approveAuthorityText(text, { by = 'patrick', at } = {}) {
+  const v = validateAuthority(text);
+  if (!v.ok) throw codedError('INVALID_AUTHORITY', v.errors.join('; '), { errors: v.errors });
+  if (v.data.approved_by !== undefined || v.data.approved_at !== undefined) throw codedError('ALREADY_APPROVED', 'this authority text already carries an approval');
+  const data = { ...v.data, ...approvalFields(by, at) };
+  let out = String(text).replace(/^```json[ \t]*\r?\n[\s\S]*?^```[ \t]*$/m, () => `\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\``);
+  out = out.includes(DRAFT_LINE) ? out.replace(DRAFT_LINE, () => approvalLine(data))
+    : out.replace(/^# Authority v.*$/m, (m) => `${m}\n\n${approvalLine(data)}`);
+  const check = validateAuthority(out);
+  if (!check.ok || !check.approved) throw codedError('INVALID_AUTHORITY', `approval produced an invalid file: ${check.errors.join('; ')}`);
+  return out;
+}
+
 /**
  * Validate an authority file's text: exactly one ```json block, valid shape, no K/L/M grant. Grants name base
  * session categories or repo categories the block itself declares in repo_categories.
@@ -384,8 +426,16 @@ export function validateAuthority(text) {
       }
     }
   }
+  // Approval (D41): both fields or neither; well-formed when present. Without them the text is a draft (or an
+  // older file): valid, but approved: false, and start-effort never launches it.
+  if (data && typeof data === 'object') {
+    const hasBy = data.approved_by !== undefined;
+    const hasAt = data.approved_at !== undefined;
+    if (hasBy !== hasAt) errors.push('/approved_by, /approved_at: both or neither');
+    else if (hasBy && !isApprovedAuthority(data)) errors.push('/approved_by, /approved_at: approved_by must be a name and approved_at an ISO date-time');
+  }
   const uniq = [...new Set(errors)];
-  return { ok: uniq.length === 0, errors: uniq, data };
+  return { ok: uniq.length === 0, errors: uniq, data, approved: uniq.length === 0 && isApprovedAuthority(data) };
 }
 
 /** Write authority text as the next version (authority-v(N+1).md) in effortDir. */
@@ -411,7 +461,53 @@ export function loadAuthority(effortDir) {
   const text = readFileSync(file, 'utf8');
   const v = validateAuthority(text);
   if (!v.ok) throw codedError('INVALID_AUTHORITY', `${file}: ${v.errors.join('; ')}`, { errors: v.errors });
-  return { version, path: file, text, data: v.data };
+  return { version, path: file, text, data: v.data, approved: v.approved };
+}
+
+/** The draft of the next authority version: authority-v<N>.draft.md (not a version; not in versions.json). */
+export const authorityDraftPath = (effortDir, version) => path.join(effortDir, `authority-v${version}.draft.md`);
+
+/** Write (or replace) the draft of the next authority version. Drafts are mutable; versions never are. */
+export function writeAuthorityDraft(effortDir, text) {
+  const v = validateAuthority(text);
+  if (!v.ok) throw codedError('INVALID_AUTHORITY', v.errors.join('; '), { errors: v.errors });
+  if (v.approved) throw codedError('ALREADY_APPROVED', 'an approved text is a version, not a draft: writeAuthorityVersion');
+  assertUnedited(effortDir);
+  const version = (versionsOf(effortDir, 'authority').at(-1) || 0) + 1;
+  if (v.data.version !== version) {
+    throw codedError('VERSION_MISMATCH', `authority draft says version ${v.data.version} but the next version in ${effortDir} is ${version}`);
+  }
+  mkdirSync(effortDir, { recursive: true });
+  const file = authorityDraftPath(effortDir, version);
+  writeFileSync(file, text, 'utf8');
+  return { version, path: file };
+}
+
+/** The current draft (of the next version) in an effort dir, or null. */
+export function loadAuthorityDraft(effortDir) {
+  const version = (versionsOf(effortDir, 'authority').at(-1) || 0) + 1;
+  const file = authorityDraftPath(effortDir, version);
+  if (!existsSync(file)) return null;
+  const text = readFileSync(file, 'utf8');
+  const v = validateAuthority(text);
+  if (!v.ok) throw codedError('INVALID_AUTHORITY', `${file}: ${v.errors.join('; ')}`, { errors: v.errors });
+  return { version, path: file, text, data: v.data, finalPath: path.join(effortDir, `authority-v${version}.md`) };
+}
+
+/**
+ * Approve the current draft: write it, with approved_by/approved_at, as the immutable authority-v<N>.md and remove
+ * the draft. `expectText`, if given, must equal the draft (CRLF-insensitive): only what Patrick saw is approved.
+ */
+export function approveAuthorityDraft(effortDir, { by = 'patrick', at, expectText } = {}) {
+  const draft = loadAuthorityDraft(effortDir);
+  if (!draft) throw codedError('NO_DRAFT', `no authority draft in ${effortDir} to approve`);
+  const lf = (t) => String(t).replace(/\r\n/g, '\n');
+  if (expectText !== undefined && lf(expectText) !== lf(draft.text)) {
+    throw codedError('DRAFT_CHANGED', `${draft.path} is not the text expected; show Patrick the current draft and approve again`);
+  }
+  const w = writeAuthorityVersion(effortDir, approveAuthorityText(draft.text, { by, at }));
+  try { unlinkSync(draft.path); } catch { /* a leftover draft of an existing version is ignored by loadAuthorityDraft */ }
+  return w;
 }
 
 // ---------- CLI ----------
@@ -437,7 +533,11 @@ const USAGE = `usage:
                                                   grantable / patrick_only / denied / hold; a binding
                                                   tagged with an effort grants only under that --effort
   profile.mjs render-authority <repo> --effort E --grants '{"worker":["A","B"]}'
-              [--version N] [--write <effortDir>]  print (or write as the next version) an authority file
+              [--version N] [--write <effortDir> [--approved-by patrick]]
+                                                  print an authority file; --write keeps it as the DRAFT of the
+                                                  next version (authority-vN.draft.md), or, with --approved-by
+                                                  (growth: Patrick's recorded answer approves it, D25), writes the
+                                                  approved immutable authority-vN.md
   profile.mjs validate-authority <authority.md>`;
 
 function main(argv) {
@@ -475,10 +575,13 @@ function main(argv) {
       const effortDir = typeof flags.write === 'string' ? flags.write : null;
       const version = typeof flags.version === 'string' ? Number(flags.version)
         : effortDir ? (versionsOf(effortDir, 'authority').at(-1) || 0) + 1 : 1;
-      const text = renderAuthority(cur.profile, { effort: flags.effort, version, grants, profile_version: cur.version });
+      const by = typeof flags['approved-by'] === 'string' ? flags['approved-by'] : undefined;
+      const text = renderAuthority(cur.profile, {
+        effort: flags.effort, version, grants, profile_version: cur.version, ...(by && effortDir ? { approved_by: by } : {}),
+      });
       if (effortDir) {
-        const w = writeAuthorityVersion(effortDir, text);
-        console.log(`wrote ${w.path}`);
+        const w = by ? writeAuthorityVersion(effortDir, text) : writeAuthorityDraft(effortDir, text);
+        console.log(by ? `wrote ${w.path} (approved by ${by})` : `wrote draft ${w.path} (not a version until approved)`);
       } else {
         process.stdout.write(text);
       }
@@ -486,7 +589,7 @@ function main(argv) {
     }
     case 'validate-authority': {
       const r = validateAuthority(readFileSync(pos[0], 'utf8'));
-      console.log(r.ok ? 'ok' : r.errors.join('\n'));
+      console.log(r.ok ? (r.approved ? `ok (approved by ${r.data.approved_by} at ${r.data.approved_at})` : 'ok (NOT approved: a draft or an older file)') : r.errors.join('\n'));
       return r.ok ? 0 : 1;
     }
     default:
