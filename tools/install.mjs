@@ -45,21 +45,26 @@ export function renderSkill({ factory = factoryDir() } = {}) {
   return tpl.split('{{factory_dir}}').join(posix(factory)).split('{{factory_version}}').join(factoryVersion(factory));
 }
 
-/** The heartbeat hook command (forward slashes and quotes: works in Git Bash, cmd and PowerShell). */
-export const heartbeatCommand = (factory = factoryDir()) => `node "${posix(path.join(factory, 'tools', 'heartbeat.mjs'))}"`;
+/**
+ * The heartbeat hook command (forward slashes and quotes: works in Git Bash, cmd and PowerShell). With `home`, the
+ * command carries --home (the dry run's FACTORY_HOME may not be the default, and a bg session's environment is not
+ * its launcher's, D57); install.mjs itself passes none.
+ */
+export const heartbeatCommand = (factory = factoryDir(), home) => `node "${posix(path.join(factory, 'tools', 'heartbeat.mjs'))}"${home ? ` --home "${posix(path.resolve(home))}"` : ''}`;
 
 /** The hooks --with-heartbeat installs: event -> command. Both only write the heartbeat file (D48). */
-export const heartbeatHooks = (factory = factoryDir()) => ({
-  PostToolUse: heartbeatCommand(factory),
-  UserPromptSubmit: `${heartbeatCommand(factory)} --turn-start`,
+export const heartbeatHooks = (factory = factoryDir(), home) => ({
+  PostToolUse: heartbeatCommand(factory, home),
+  UserPromptSubmit: `${heartbeatCommand(factory, home)} --turn-start`,
 });
 
 /**
  * Merge the heartbeat hooks (PostToolUse, and the UserPromptSubmit turn-start marker) into settings (an object, or
  * the file's text). Every existing key and hook is kept; per event, a hook already running a factory heartbeat.mjs
  * is pointed at this factory's command for that event (never added twice). Idempotent. Returns { settings, changed }.
+ * `home` (optional) adds --home to the commands (the dry run's sample repo, D63).
  */
-export function mergeHeartbeat(existing, { factory = factoryDir() } = {}) {
+export function mergeHeartbeat(existing, { factory = factoryDir(), home } = {}) {
   let settings = existing ?? {};
   if (typeof settings === 'string') {
     try { settings = settings.trim() ? JSON.parse(settings) : {}; } catch (err) {
@@ -70,7 +75,7 @@ export function mergeHeartbeat(existing, { factory = factoryDir() } = {}) {
   const out = structuredClone(settings);
   if (out.hooks === undefined) out.hooks = {};
   if (!out.hooks || typeof out.hooks !== 'object' || Array.isArray(out.hooks)) throw codedError('BAD_SETTINGS', `${SETTINGS_PATH}: "hooks" is not an object`);
-  const wanted = Object.entries(heartbeatHooks(factory));
+  const wanted = Object.entries(heartbeatHooks(factory, home));
   for (const [event] of wanted) {
     if (out.hooks[event] !== undefined && !Array.isArray(out.hooks[event])) throw codedError('BAD_SETTINGS', `${SETTINGS_PATH}: "hooks.${event}" is not a list`);
   }

@@ -19,7 +19,7 @@
 // FACTORY_HOME comes from --home, the environment, else C:\factory-home.
 // It must never fail the tool call: every hook path exits 0 and writes nothing it can't resolve.
 import path from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteJson, readJson } from './lib/fsutil.mjs';
 import { withLock } from './lib/lock.mjs';
@@ -71,14 +71,42 @@ export function readRegistry(home) {
   return r && Array.isArray(r.entries) ? r : { version: 1, entries: [] };
 }
 
+// An unexpanded shell variable or loop placeholder ($1, ${name}) left in a path (D63).
+const UNEXPANDED_RE = /\$[0-9{]/;
+
+/**
+ * Check a --cwd before it is recorded (D63): one with an unexpanded `$<digit>` / `${` or a folder that doesn't
+ * exist throws BAD_CWD. Returns a warning (string) when its last path segment isn't the session name (a session's
+ * worktree is <repo>\.claude\worktrees\<name>), else null.
+ */
+export function checkCwd(name, cwd) {
+  const s = String(cwd);
+  if (UNEXPANDED_RE.test(s)) {
+    throw Object.assign(new Error(`--cwd ${JSON.stringify(s)} contains an unexpanded "$" (a loop or substitution variable?): register each session with its own literal command; nothing written`), { code: 'BAD_CWD' });
+  }
+  let isDir = false;
+  try { isDir = statSync(s).isDirectory(); } catch { isDir = false; }
+  if (!isDir) throw Object.assign(new Error(`--cwd ${JSON.stringify(s)} is not an existing folder (register after the launch has created the worktree); nothing written`), { code: 'BAD_CWD' });
+  const last = path.basename(path.resolve(s));
+  return last.toLowerCase() === String(name).toLowerCase()
+    ? null
+    : `--cwd ${path.resolve(s)} does not end in the session name ${name} (expected <repo>\\.claude\\worktrees\\${name}); recorded anyway, check it`;
+}
+
 /**
  * Record (or update) a launched session: { name, statusDir, cwd?, id? }. One entry per (status dir, name); a later
- * call keeps fields it doesn't give (register the cwd before a launch, the id after it, or both at once).
+ * call keeps fields it doesn't give (register the id and the cwd after the launch, which creates the worktree).
+ * A cwd that checkCwd refuses throws BAD_CWD and writes nothing; its warning, if any, goes to `onWarning`.
  */
-export async function register({ home, name, statusDir, cwd, id, now = new Date() } = {}) {
+export async function register({ home, name, statusDir, cwd, id, now = new Date(), onWarning } = {}) {
   if (!name || !NAME_RE.test(name)) throw Object.assign(new Error(`invalid session name ${JSON.stringify(name)}`), { code: 'BAD_NAME' });
   if (!statusDir) throw Object.assign(new Error('status dir is required'), { code: 'BAD_ARGS' });
   if (id != null && !ID_RE.test(String(id))) throw Object.assign(new Error(`invalid session id ${JSON.stringify(id)}`), { code: 'BAD_ID' });
+  if (UNEXPANDED_RE.test(String(statusDir))) throw Object.assign(new Error(`--status-dir ${JSON.stringify(statusDir)} contains an unexpanded "$"; nothing written`), { code: 'BAD_ARGS' });
+  if (cwd) {
+    const warning = checkCwd(name, cwd);
+    if (warning && onWarning) onWarning(warning);
+  }
   const file = registryPath(home);
   mkdirSync(path.dirname(file), { recursive: true });
   return withLock(`${file}.lock`, async () => {
@@ -137,7 +165,9 @@ const USAGE = `usage:
   heartbeat.mjs [--turn-start] [--home H]      the hook (stdin: hook JSON); writes <status dir>\\<name>.heartbeat.json
   heartbeat.mjs register --name N --status-dir D [--cwd <session worktree>] [--id <printed id>] [--home H]
       record a launched session so its hook finds it: run right after \`claude --bg\` with the printed id, and
-      --cwd <repo>\\.claude\\worktrees\\<name> for a session launched with --worktree (never for the main checkout)
+      --cwd <repo>\\.claude\\worktrees\\<name> for a session launched with --worktree (never for the main checkout).
+      Refused (exit 1, nothing written): a --cwd that doesn't exist or holds an unexpanded $1 / \${...}; warned:
+      a --cwd whose last folder isn't <name>. One literal command per session, no loops.
   heartbeat.mjs resolve [--home H]             print which session a hook input (stdin) resolves to`;
 
 async function hookMain(argv) {
@@ -160,6 +190,7 @@ async function main(argv) {
       const e = await register({
         home: flagValue(argv, 'home'), name: flagValue(argv, 'name'), statusDir: flagValue(argv, 'status-dir'),
         cwd: flagValue(argv, 'cwd'), id: flagValue(argv, 'id'),
+        onWarning: (w) => console.error(`heartbeat: WARNING: ${w}`),
       });
       console.log(JSON.stringify(e, null, 2));
       return 0;

@@ -97,7 +97,10 @@ Run this before anything else, every time you start, including the first time:
   4. Record the printed id (`backgrounded · <id> · <name>`) and the session in `state.md`, and register it for
      the heartbeat hook (a background session gets no environment from you; the hook finds itself only here):
      `node {{factory_dir}}\tools\heartbeat.mjs register --home {{factory_home}} --name <session> --status-dir {{effort_dir}}\status --cwd {{repo_dir}}\.claude\worktrees\<session> --id <id>`.
-     Register again with the new id whenever a session gets one (resumed as a copy, relaunched); a plain
+     One literal command per session, with its name and id written out: no loops, no script, no `$1` or other
+     substitution. Read its output: it must print the entry with that session's own `cwd`; an error (a cwd that
+     doesn't exist or holds a `$`) wrote nothing, and a WARNING means the cwd doesn't end in the session name:
+     fix the command and run it again. Register again with the new id whenever a session gets one (resumed as a copy, relaunched); a plain
      `--resume <id>` keeps the id and needs nothing.
 - Model tiers: Opus for spec, decompose, plan, build, review, conflicts, coordinators; Sonnet for running suites,
   conflict-free merges, upkeep; Haiku for cleanup lists and checks. On `ESCALATE`: stop the session, resume it as

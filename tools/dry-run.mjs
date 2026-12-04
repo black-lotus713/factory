@@ -4,13 +4,15 @@
 // The manual end-to-end check from SPEC.md. It starts REAL background Claude Code sessions, which COSTS MONEY:
 // Patrick runs it, nobody else. The automated self-test is `npm test`.
 //
-//   start    (default) set up <FACTORY_HOME>\dryrun\sample-repo (git repo + local bare remote, main and gate),
+//   start    (default) set up <FACTORY_HOME>\dryrun\sample-repo (git repo + local bare remote, main and gate; its
+//            one seeding commit carries .claude\settings.json with the heartbeat hooks, D63),
 //            adopt it with tests/fixtures/sample-answers.json on branch factory/adopt (its own worktree, committed
 //            by tools/factory-commit.mjs; main never gets .factory), create the effort and its factory worktree
 //            (factory/dryrun, from factory/adopt), render authority-v1 and the orchestrator brief, check the
 //            folder is trusted, and launch the orchestrator.
 //   check    read the files and git and print each pass criterion as PASS / NOT YET / FAIL, and whether each
-//            session has a heartbeat file (read-only; confirms the hook's session_id-prefix match, D60).
+//            session has a heartbeat file (read-only; confirms the hook's session_id-prefix match, D60); flags a
+//            registered cwd that doesn't exist and a sample repo without the heartbeat hooks (D63).
 //   restart  stop the current orchestrator mid-run and launch a replacement from the same files.
 //   reset    remove the dry-run repo, remote and effort folder (refuses while a dry-run session is live).
 //
@@ -23,6 +25,7 @@ import {
   isTrusted, trustInstructions as trustText, untrustedFolders, trustInstructionsFor, renderBrief, orchestratorVars, claude,
   launchPrompt as genericLaunchPrompt, launchArgs, launchedId,
 } from './start-effort.mjs';
+import { mergeHeartbeat, SETTINGS_PATH } from './install.mjs';
 
 const FACTORY_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = process.env.FACTORY_HOME || 'C:\\factory-home';
@@ -113,20 +116,47 @@ const launchFoldersUntrusted = () => untrustedFolders([REPO, EFFORT_DIR, path.jo
 
 // ---------- setup ----------
 
+// The heartbeat hooks the sample repo's seeding commit carries (D63): install.mjs's own merge, with --home so the
+// hook finds this run's registry whatever FACTORY_HOME is.
+function heartbeatSettings(existingText = null) {
+  return `${JSON.stringify(mergeHeartbeat(existingText, { factory: FACTORY_DIR, home: HOME }).settings, null, 2)}\n`;
+}
+
+// True if the sample repo's main has a .claude/settings.json with both heartbeat hooks (as seeded since D63).
+function repoHasHeartbeatHooks() {
+  const r = run('git', ['show', `main:${SETTINGS_PATH}`], { cwd: REPO });
+  if (r.code !== 0) return false;
+  let s;
+  try { s = JSON.parse(r.out); } catch { return false; }
+  const has = (event) => (s?.hooks?.[event] || []).some((g) => (g?.hooks || []).some((h) => /tools[\\/]+heartbeat\.mjs/i.test(String(h?.command || ''))));
+  return has('PostToolUse') && has('UserPromptSubmit');
+}
+
 async function setupRepo() {
   if (existsSync(path.join(REPO, '.git'))) {
     log(`repo exists, reusing: ${REPO}`);
+    if (!repoHasHeartbeatHooks()) {
+      log('');
+      log(`NOTE: ${REPO} has no heartbeat hooks in ${SETTINGS_PATH} on main (set up before D63), so no session will`);
+      log('write a heartbeat. Run "npm run dry-run -- reset" first, then "npm run dry-run" to set it up again.');
+      log('');
+    }
     return;
   }
   log(`setting up ${REPO}`);
   mkdirSync(DRY, { recursive: true });
   cpSync(FIXTURE, REPO, { recursive: true });
+  // The heartbeat hooks go into the seeding commit (D36, D63), so the main checkout and every --worktree checkout
+  // carry them.
+  const settingsFile = path.join(REPO, ...SETTINGS_PATH.split('/'));
+  mkdirSync(path.dirname(settingsFile), { recursive: true });
+  writeFileSync(settingsFile, heartbeatSettings(existsSync(settingsFile) ? readFileSync(settingsFile, 'utf8') : null), 'utf8');
   git(['init', '-b', 'main']);
   if (!run('git', ['config', 'user.email'], { cwd: REPO }).out) {
     git(['config', 'user.name', 'factory dry-run']);
     git(['config', 'user.email', 'dry-run@factory.invalid']);
   }
-  // The sample product's first commit (no .factory: factory files never go to main).
+  // The sample product's first commit, with the heartbeat hooks (no .factory: factory files never go to main).
   git(['add', '-A']);
   git(['commit', '-q', '-m', 'Sample repo']);
   git(['init', '-q', '--bare', REMOTE], DRY);
@@ -451,6 +481,12 @@ function check() {
       : `NO${idOnly ? ' => session_id prefix match NOT confirmed (yet)' : ''}`;
     log(`  ${name.padEnd(16)} heartbeat: ${verdict}  [${how}]`);
   }
+  // A registered cwd that doesn't exist never matches a hook's cwd (D63: e.g. an unexpanded `$1` from a loop).
+  const ours = registry.filter((e) => e && path.resolve(String(e.status_dir || '')).toLowerCase() === path.resolve(statusDir).toLowerCase());
+  const badCwd = ours.filter((e) => e.cwd && !existsSync(e.cwd));
+  for (const e of badCwd) log(`  FLAG: ${e.name} is registered with cwd ${e.cwd}, which does not exist: its hook can't match by cwd`);
+  if (ours.length && !badCwd.length) log('  registry cwds: all exist');
+  if (!repoHasHeartbeatHooks()) log(`  FLAG: ${REPO} main has no heartbeat hooks in ${SETTINGS_PATH} (set up before D63): reset and start again`);
   const ag = claude(['agents', '--json', '--all']);
   if (ag.code === 0) {
     const names = new Set([...orchs.map((o) => o.name), ...snaps.map(({ snap }) => snap.session.name)]);
@@ -505,7 +541,10 @@ function reset() {
 // ---------- main ----------
 
 // Setup pieces are exported so they can be exercised without launching anything; main runs only as a script.
-export { setupRepo, adoptRepo, factoryWorktree, setupEffort, orchestratorBrief, renderBrief, isTrusted, launchPrompt, PASS_CRITERIA };
+export {
+  setupRepo, adoptRepo, factoryWorktree, setupEffort, orchestratorBrief, renderBrief, isTrusted, launchPrompt, PASS_CRITERIA,
+  heartbeatSettings, repoHasHeartbeatHooks,
+};
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   // `npm run dry-run --restart` (no space after --) hands the flag to npm, which passes it on only as

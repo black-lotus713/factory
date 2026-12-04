@@ -28,6 +28,10 @@ You write the `.parent` file of every session you launch, naming yourself.
    The letters are what {{authority_file}} grants that role; never more. Then register it for the heartbeat hook
    with the printed id (a background session gets no environment from you; the hook finds itself only here):
    `node {{factory_dir}}\tools\heartbeat.mjs register --home {{factory_home}} --name <session> --status-dir {{effort_dir}}\status --cwd {{repo_dir}}\.claude\worktrees\<session> --id <id>`.
+   One literal command per session, with its name and id written out: no loops, no script, no `$1` or other
+   substitution. Read its output: it must print the entry with that session's own `cwd`; an error (a cwd that
+   doesn't exist or holds a `$`) wrote nothing, and a WARNING means the cwd doesn't end in the session name: fix
+   the command and run it again.
 4. **Hand-off.** When every task is `ready_for_integration`, set your own state `ready_for_integration` with
    `--next "hand off: <branches in merge order>"`; the doorbell it prints goes to the orchestrator, which reads
    the branches from your status file.
