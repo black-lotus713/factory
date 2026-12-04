@@ -97,6 +97,12 @@ repo has no gate yet), works there, and commits `.factory\` on `factory/adopt` w
 `tools\factory-commit.mjs` (recorded answers are committed even when the batch is incomplete). `--push` pushes
 that branch, and only that branch, to the remote.
 
+While it writes and commits it holds the machine-wide lease `factory-config:<repo>` (other efforts on the repo may
+write `.factory` too) and first brings `factory/adopt` up to date with the gate; it releases the lease when done.
+If it refuses with `LEASE_BUSY` (another effort is writing: run it again later), `PENDING_FACTORY_MERGE` or
+`NEEDS_GATE_MERGE` (a factory branch must be merged into the gate first) or `REBASE_CONFLICT` (aborted, nothing
+changed), nothing was written: tell Patrick. Never resolve a conflict inside `.factory\` yourself.
+
 - `complete`: show Patrick the diff it prints (the new profile version against the previous one) and the version
   number. No new version is written if nothing changed.
 - `incomplete`: it lists `unanswered` signatures and `followups` (each with the missing parts). Ask Patrick

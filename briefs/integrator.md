@@ -34,6 +34,8 @@ steps 1-4), with two extra rules:
   first. Anything else: don't merge; report it to {{parent}} as a need.
 - Never resolve a conflict inside `.factory/` (that is editing the rules, category M): abort the merge and report
   it to {{parent}} as a need for Patrick.
+- Merge it promptly: until a pushed factory branch is in {{gate_branch}}, no effort on this repo can write
+  `.factory` (the factory's `factory-config` lease refuses). You never take or release that lease yourself.
 
 You never merge anything into {{main_branch}} and never push it, factory branches included: a factory branch
 reaches {{main_branch}} only through Patrick's own main merge.

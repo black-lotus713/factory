@@ -124,11 +124,30 @@ before the lease is granted again. `overdue` (past max hold): ask the holder; do
 ## Growth: unmapped actions
 
 When a session holds with a need of kind `unmapped_action`, copy that need from its status file into
-{{effort_dir}}\growth\<session>-<need id>.json and run growth on it:
+{{effort_dir}}\growth\<session>-<need id>.json. Other efforts on this repo may write `.factory` too, so every
+growth run happens under the machine-wide lease `factory-config:{{repo}}`. **Take it first** (it also brings
+`factory/{{effort}}` up to date with {{gate_branch}}'s `.factory\`, so the next profile version number is free):
 
 ```
-node {{factory_dir}}\tools\growth.mjs handle {{factory_wt}} --need <need file> --effort {{effort}} --effort-dir {{effort_dir}} --session <session> --role <role>
+node {{factory_dir}}\tools\factory-commit.mjs lock {{repo_dir}} --name {{effort}} --holder {{session_name}} --base {{gate_branch}} --home {{factory_home}}
 ```
+
+- `LEASE_BUSY`: another effort is writing; try again later (keep the need open).
+- `PENDING_FACTORY_MERGE` or `NEEDS_GATE_MERGE`: a factory branch (maybe yours) is not merged into
+  {{gate_branch}} yet; ask the integrator to merge it, then lock again.
+- `REBASE_CONFLICT`: the rebase was aborted and nothing changed. Never resolve it: hold the need for Patrick
+  (a conflict inside `.factory\` is M).
+
+Then run growth on the need, as the lease holder:
+
+```
+node {{factory_dir}}\tools\growth.mjs handle {{factory_wt}} --need <need file> --effort {{effort}} --effort-dir {{effort_dir}} --session <session> --role <role> --holder {{session_name}} --home {{factory_home}} --base {{gate_branch}}
+```
+
+Growth refuses to write anything (`LEASE_NOT_HELD`, `STALE_FACTORY_BRANCH`) unless you hold the lease. If the run
+wrote nothing (settled, or `pending`), release it at once:
+`node {{factory_dir}}\tools\factory-commit.mjs unlock {{repo_dir}} --name {{effort}} --holder {{session_name}} --home {{factory_home}}`.
+Never hold it while you wait for Patrick.
 
 It classifies the action against the current profile, then **looks the signature up in the repo's decisions file
 first** ({{decisions_file}}): a recorded answer is applied without asking Patrick, and the same signature is never
@@ -143,8 +162,8 @@ asked twice. It prints JSON:
    asking until the answer is **clear**: allow or deny, the category, the scope (which targets) and the duration
    (this effort only, or permanent for the repo). Then run the same command with his answer:
    `--answer '{"answer":"allow","category":"E","scope":"...","duration":"effort"}' --by patrick`.
-   Only his words go in; never fill a part he didn't give. If it comes back `pending` again, its `followup` is the
-   next question for him (pass his reply with `--followup '<json>'`). A clear answer is recorded in the decisions
+   Only his words go in; never fill a part he didn't give (take the lease again first, as above). If it comes back
+   `pending` again, its `followup` is the next question for him (pass his reply with `--followup '<json>'`). A clear answer is recorded in the decisions
    file and the next profile version is written (K, L or M answers go to `patrick_only`, never to a binding; deny
    to `denied`). Show Patrick the profile diff; his answer already approves the profile and authority versions
    rendered from it. Then commit (step 4) and go back to step 1 with the result.
@@ -167,11 +186,14 @@ asked twice. It prints JSON:
 4. **Commit and push the factory change** after every growth step that wrote anything (a decision line or a
    profile version), then tell the integrator:
    ```
-   node {{factory_dir}}\tools\factory-commit.mjs commit {{repo_dir}} --name {{effort}} -m "factory: {{effort}}: <signature> -> profile v<N>" --push
+   node {{factory_dir}}\tools\factory-commit.mjs commit {{repo_dir}} --name {{effort}} --holder {{session_name}} --home {{factory_home}} --base {{gate_branch}} -m "factory: {{effort}}: <signature> -> profile v<N>" --push
    ```
    It commits only `.factory\` on `factory/{{effort}}` in {{factory_wt}} and pushes only that branch (explicit
-   refspec); it refuses anything else and commits nothing. Then message the integrator: merge
-   `factory/{{effort}}` into {{gate_branch}}. It reaches {{main_branch}} only when Patrick merges main.
+   refspec); it refuses anything else and commits nothing, and it refuses without the lease or without
+   `factory_commit: ["orchestrator"]` in the authority file. After the push it releases the lease (`"lease":
+   "released"`). Then message the integrator: merge `factory/{{effort}}` into {{gate_branch}} soon: until it is
+   merged, no other effort on this repo can write `.factory`. It reaches {{main_branch}} only when Patrick merges
+   main.
 5. Growth only adds or narrows bindings. Nothing raises a category on its own, and you never write a profile or
    authority version except through these tools, from Patrick's recorded answers.
 
