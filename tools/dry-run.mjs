@@ -12,11 +12,16 @@
 //   check    read the files and git and print each pass criterion as PASS / NOT YET / FAIL.
 //   restart  stop the current orchestrator mid-run and launch a replacement from the same files.
 //   reset    remove the dry-run repo, remote and effort folder (refuses while a dry-run session is live).
+//
+// The generic steps (trust check, brief rendering, launch prompt and arguments) are tools/start-effort.mjs's.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, cpSync, rmSync, statSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  isTrusted, trustInstructions as trustText, renderBrief, orchestratorVars, claude,
+  launchPrompt as genericLaunchPrompt, launchArgs, launchedId,
+} from './start-effort.mjs';
 
 const FACTORY_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = process.env.FACTORY_HOME || 'C:\\factory-home';
@@ -87,18 +92,6 @@ function git(args, cwd = REPO) {
   return r.out;
 }
 
-const quoteArg = (a) => (/^[A-Za-z0-9_\-.:\\/=,]+$/.test(a) ? a : `"${a}"`);
-
-// claude is an npm shim (.cmd/.ps1) on Windows, so it runs through the shell. The launch prompt must hold no
-// quotes or shell metacharacters (spike: quoting breaks prompts), so it is checked against a plain charset.
-const PROMPT_OK = /^[A-Za-z0-9 .,:;\\/_-]+$/;
-function claude(args, opts = {}) {
-  const line = ['claude', ...args.map(quoteArg)].join(' ');
-  const r = spawnSync(line, { encoding: 'utf8', windowsHide: true, shell: true, ...opts });
-  if (r.error) throw r.error;
-  return { code: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
-}
-
 function readJson(file, fallback) {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return fallback; }
 }
@@ -111,33 +104,9 @@ async function tool(name) {
   return import(pathToFileURL(path.join(FACTORY_DIR, 'tools', name)).href);
 }
 
-// ---------- trust (spike T1) ----------
+// ---------- trust (spike T1): isTrusted is start-effort.mjs's ----------
 
-/** true / false from ~/.claude.json (the folder or an ancestor accepted the trust prompt); null if unknown. */
-function isTrusted(dir) {
-  const cfg = readJson(path.join(os.homedir(), '.claude.json'), null);
-  if (!cfg || typeof cfg.projects !== 'object' || !cfg.projects) return null;
-  const norm = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const target = norm(path.resolve(dir));
-  for (const [key, val] of Object.entries(cfg.projects)) {
-    if (!val || val.hasTrustDialogAccepted !== true) continue;
-    const k = norm(key);
-    if (target === k || target.startsWith(`${k}/`)) return true;
-  }
-  return false;
-}
-
-function trustInstructions() {
-  return `
-The dry-run folder is not trusted yet (or trust could not be confirmed). A background session cannot accept the
-trust prompt itself, so it would fail with "Workspace not trusted" (spike T1). Once, by hand:
-
-  cd ${REPO}
-  claude
-
-Accept the trust prompt, exit that session (/exit), then run "npm run dry-run" again.
-Worktrees under the repo inherit its trust.`;
-}
+const trustInstructions = () => trustText(REPO, 'run "npm run dry-run" again');
 
 // ---------- setup ----------
 
@@ -197,12 +166,6 @@ async function factoryWorktree() {
   return wt.worktree;
 }
 
-function checksText(profile) {
-  const checks = profile.checks || [];
-  if (!checks.length) return 'none declared in the profile';
-  return checks.map((c) => `${c.name}: ${c.command}${c.heavy ? ' (heavy)' : ''}`).join('; ');
-}
-
 function effortReadme(orchName) {
   return `# Effort ${EFFORT} on ${REPO_NAME}
 
@@ -257,18 +220,6 @@ none
 `;
 }
 
-function renderBrief(role, vars) {
-  const core = readFileSync(path.join(FACTORY_DIR, 'briefs', 'core.md'), 'utf8');
-  let text = readFileSync(path.join(FACTORY_DIR, 'briefs', `${role}.md`), 'utf8').split('{{core}}').join(core);
-  const missing = new Set();
-  text = text.replace(/\{\{([a-z_]+)\}\}/g, (m, k) => {
-    if (!(k in vars)) { missing.add(k); return m; }
-    return String(vars[k]);
-  });
-  if (missing.size) throw new Error(`brief ${role}: no value for ${[...missing].join(', ')}`);
-  return text;
-}
-
 async function orchestratorBrief(orchName, replaces) {
   const { loadProfile, loadAuthority } = await tool('profile.mjs');
   const cur = loadProfile(FACTORY_WT);
@@ -286,34 +237,11 @@ async function orchestratorBrief(orchName, replaces) {
       ? `- You replace orchestrator ${replaces}, which was stopped mid-run. Run the restart protocol in full: rewrite the .parent files that name ${replaces}, update the first two lines of state.md, message the live sessions, and write a restart report into state.md.`
       : '- You are the first orchestrator of this effort: after the restart protocol (nothing to match yet), start the work.',
   ].join('\n');
-  return renderBrief('orchestrator', {
-    role: 'orchestrator',
-    session_name: orchName,
-    parent: 'patrick',
-    model: 'opus',
-    effort: EFFORT,
-    repo: REPO_NAME,
-    repo_dir: REPO,
-    work_item: 'the whole effort (README.md)',
-    worktree: 'none: you run in the main checkout and never edit it',
-    branch: 'none',
-    gate_branch: 'gate',
-    main_branch: 'main',
-    effort_dir: EFFORT_DIR,
-    status_dir: path.join(EFFORT_DIR, 'status'),
-    factory_home: HOME,
-    factory_dir: FACTORY_DIR,
-    factory_url: pathToFileURL(FACTORY_DIR).href,
-    authority_file: auth.path,
-    categories: 'none',
-    authority_quote: `You hold no category. The file's grants (json block): ${JSON.stringify(auth.data.grants)}`,
-    profile_file: cur.path,
-    decisions_file: path.join(FACTORY_WT, '.factory', 'decisions.jsonl'),
-    factory_wt: FACTORY_WT,
-    checks: checksText(cur.profile),
-    max_parallel: 3,
-    role_section: roleSection,
-  });
+  return renderBrief('orchestrator', orchestratorVars({
+    name: orchName, effort: EFFORT, repoName: REPO_NAME, repoDir: REPO, effortDir: EFFORT_DIR, home: HOME,
+    factory: FACTORY_DIR, worktree: FACTORY_WT, profile: cur, authority: auth, gate: 'gate', main: 'main',
+    maxParallel: 3, roleSection,
+  }), { factory: FACTORY_DIR });
 }
 
 async function setupEffort(orchName) {
@@ -337,11 +265,11 @@ async function setupEffort(orchName) {
 }
 
 function launchPrompt(orchName, authorityPath, briefPath) {
-  const p = `You are orchestrator ${orchName} for effort ${EFFORT} on repo ${REPO_NAME}, started by Patrick. `
-    + `The approved authority file ${authorityPath} grants you no categories: you manage only. `
-    + `Read your brief at ${briefPath} and follow it.`;
-  if (!PROMPT_OK.test(p)) die(`launch prompt has characters a shell could break: ${p}`);
-  return p;
+  try {
+    return genericLaunchPrompt({ name: orchName, effort: EFFORT, repo: REPO_NAME, authorityPath, briefPath });
+  } catch (err) {
+    return die(err.message);
+  }
 }
 
 async function launchOrchestrator(orchName, replaces) {
@@ -352,15 +280,13 @@ async function launchOrchestrator(orchName, replaces) {
   writeFileSync(path.join(EFFORT_DIR, 'sessions', `${orchName}.parent`), 'patrick\n', 'utf8');
   mkdirSync(path.join(HOME, 'machine'), { recursive: true });
   const prompt = launchPrompt(orchName, auth.path, briefPath);
-  const args = ['--bg', '--name', orchName, '--model', 'opus', '--effort', 'high',
-    '--add-dir', EFFORT_DIR, path.join(HOME, 'machine'), '--permission-mode', 'auto', prompt];
+  const args = launchArgs({ name: orchName, effortDir: EFFORT_DIR, home: HOME, prompt });
   log(`launching: claude ${args.slice(0, -1).join(' ')} "<launch prompt>"`);
   const r = claude(args, { cwd: REPO });
   const out = `${r.out}\n${r.err}`;
   if (/not trusted/i.test(out)) die(trustInstructions(), 2);
-  const m = out.match(/backgrounded\W+([0-9a-f]{6,})/i);
-  if (r.code !== 0 || !m) die(`launch failed (exit ${r.code}):\n${out}`);
-  const id = m[1];
+  const id = launchedId(out);
+  if (r.code !== 0 || !id) die(`launch failed (exit ${r.code}):\n${out}`);
   const runInfo = readJson(RUN_FILE, { orchestrators: [] });
   runInfo.orchestrators.push({ name: orchName, id, launched_at: new Date().toISOString(), replaces: replaces || null });
   writeFileSync(RUN_FILE, JSON.stringify(runInfo, null, 2), 'utf8');
