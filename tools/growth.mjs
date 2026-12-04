@@ -16,13 +16,16 @@
 // Where: <repo> is the directory whose .factory is read and written. During an effort that is the effort's
 // factory worktree (<FACTORY_HOME>/efforts/<repo>/<effort>/factory-wt, branch factory/<effort>); the CLI refuses
 // a git checkout on any other branch. Commit the result with tools/factory-commit.mjs.
+// Lease (D34): before anything is written (a decisions line or a profile version), the holder (opts.lease.holder,
+// default FACTORY_SESSION) must hold factory-config:<repo> (factory-commit.mjs lock) and the branch must have the
+// gate's .factory changes; otherwise LEASE_NOT_HELD / STALE_FACTORY_BRANCH and nothing is written.
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { resolve as resolveDecision, signature } from './decisions.mjs';
 import { loadProfile, writeProfileVersion, classify, loadAuthority, PATRICK_ONLY, ALL_CATEGORIES, repoCategoryIds } from './profile.mjs';
-import { assertFactoryBranch } from './factory-commit.mjs';
+import { assertFactoryBranch, assertConfigLease } from './factory-commit.mjs';
 import { codedError } from './lib/fsutil.mjs';
 
 /** Split a need into { verb, target, signature }. A bare signature's first word is the verb. */
@@ -88,6 +91,8 @@ function questionFor(need, act) {
  */
 export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
   const { ask, effort = null, answered_by } = opts;
+  // Every write below happens only after this check (fail closed; nothing written on refusal).
+  const guard = () => assertConfigLease(repoDir, { ...(opts.lease || {}) });
   const who = { session: opts.session ?? need?.session ?? null, role: opts.role ?? need?.role ?? null };
   const cur = loadProfile(repoDir);
   if (!cur) throw codedError('NO_PROFILE', `no profile in ${path.join(repoDir, '.factory')}: adopt the repo first (tools/adopt.mjs)`);
@@ -108,6 +113,7 @@ export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
 
   // 2. Decisions file first, then Patrick until clear.
   const proposedCategory = need.proposed_category ?? need.proposed?.category;
+  if (typeof ask === 'function') await guard(); // an answer to record is a decisions-line write
   let r;
   try {
     r = await resolveDecision(repoDir, {
@@ -167,6 +173,7 @@ export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
   }
   next[section] = [...(next[section] || []), entry];
 
+  await guard();
   const w = writeProfileVersion(repoDir, next);
   const resolution = section === 'bindings' ? 'grantable' : section === 'denied' ? 'denied' : 'patrick_only';
   let needsNewAuthority = false;
@@ -200,12 +207,14 @@ function parseArgs(argv) {
 
 const USAGE = `usage:
   growth.mjs handle <factory worktree> (--need <need.json> | --signature "<verb target>" [--proposed X] [--trying-to "..."])
-             [--effort E] [--effort-dir DIR] [--session S] [--role R]
+             [--effort E] [--effort-dir DIR] [--session S] [--role R] --holder H [--home FACTORY_HOME] [--base gate]
              [--answer '<json>' [--followup '<json>'] --by WHO]
   Prints the result as JSON. Without --answer, an action with no recorded decision stays on hold
   (pending: true) and nothing is written. --followup gives the reply to a follow-up question.
   The first argument is the effort's factory worktree (tools/factory-commit.mjs path <repo> --name <effort>);
-  a git checkout not on a factory/* branch is refused. An answer may define a repo category (Patrick only):
+  a git checkout not on a factory/* branch is refused. Before writing anything, the holder H (your session name;
+  default FACTORY_SESSION) must hold factory-config:<repo> (tools/factory-commit.mjs lock); else nothing is written.
+  An answer may define a repo category (Patrick only):
   '{"answer":"allow","category":"O","scope":"...","duration":"permanent","new_category":{"id":"O","name":"...","description":"..."}}'`;
 
 async function main(argv) {
@@ -225,6 +234,11 @@ async function main(argv) {
     answered_by: typeof flags.by === 'string' ? flags.by : undefined,
     session: typeof flags.session === 'string' ? flags.session : undefined,
     role: typeof flags.role === 'string' ? flags.role : undefined,
+    lease: {
+      holder: typeof flags.holder === 'string' ? flags.holder : undefined,
+      home: typeof flags.home === 'string' ? flags.home : undefined,
+      base: typeof flags.base === 'string' ? flags.base : 'gate',
+    },
   });
   console.log(JSON.stringify(res, null, 2));
   return res.pending ? 1 : 0;

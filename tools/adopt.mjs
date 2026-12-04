@@ -10,12 +10,14 @@
 // `categories`. adopt never invents one; an answer naming an undeclared, undefined category is unclear.
 // Where (CLI): `apply` works in the factory worktree of branch factory/adopt (factory/<effort> with --effort),
 // created from the gate by tools/factory-commit.mjs, and commits .factory there; the main checkout is untouched.
+// Before writing it takes the exclusive lease factory-config:<repo> (and brings the branch up to date with the gate);
+// it releases it when done, pushed or not. Not obtainable => refused, nothing written (D34).
 import path from 'node:path';
 import { readFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolve as resolveDecision, lookup, signature } from './decisions.mjs';
 import { loadProfile, writeProfileVersion, PATRICK_ONLY, ALL_CATEGORIES, repoCategoryIds } from './profile.mjs';
-import { ensureWorktree, commitFactory, factoryWorktreePath } from './factory-commit.mjs';
+import { ensureWorktree, commitFactory, factoryWorktreePath, acquireConfigLease, releaseConfigLease } from './factory-commit.mjs';
 import { scanRepo } from './scan.mjs';
 
 export { scanRepo };
@@ -272,6 +274,9 @@ const USAGE = `usage:
   adopt.mjs <repo>                                  scan and print the question batch (nothing written)
   adopt.mjs scan <repo>                             scan as JSON (questions carry "decided": true/false)
   adopt.mjs apply <repo> [--answers <file>] [--answered-by WHO] [--effort E] [--base gate] [--push] [--remote origin]
+                  [--holder S] [--home FACTORY_HOME]
+                                                    holds the lease factory-config:<repo> while it writes and commits
+                                                    (holder: --holder, FACTORY_SESSION, else adopt-apply-<pid>);
                                                     in the factory worktree of factory/adopt (factory/E with --effort;
                                                     created from --base, default gate): resolve the batch from an
                                                     answers file, record the answers, write the next profile version
@@ -330,20 +335,34 @@ async function main(argv) {
     const effort = str('effort') || null;
     const name = effort || 'adopt';
     const remote = str('remote') || 'origin';
-    const wt = ensureWorktree(pos[0], { name, base: str('base') || 'gate', remote });
+    const base = str('base') || 'gate';
+    const home = str('home');
+    const wt = ensureWorktree(pos[0], { name, base, remote, home });
     say(`factory worktree: ${wt.worktree} (branch ${wt.branch}${wt.created ? ', created' : ''})`);
-    const res = await adopt(wt.worktree, {
-      answersFile: str('answers'),
-      answers: str('answers') ? undefined : { replies: [] },
-      answered_by: str('answered-by'),
-      effort,
-      repoName: path.basename(path.resolve(pos[0])),
-    });
-    // Recorded answers are committed even when the batch is incomplete: they are Patrick's.
-    const c = commitFactory(wt.worktree, {
-      message: `factory: ${name}: ${res.changed ? `profile v${res.version}` : 'decisions'} (${res.status})`,
-      push: flags.push === true, remote,
-    });
+    const holder = str('holder') || process.env.FACTORY_SESSION || `adopt-apply-${process.pid}`;
+    // Fail closed: no lease (busy, pending factory merge, rebase conflict) => nothing written.
+    const lock = await acquireConfigLease(wt.worktree, { holder, home, base, remote });
+    say(`lease ${lock.resource} held by ${lock.holder}; sync with ${base}: ${lock.sync.action}`);
+    let res;
+    let c;
+    try {
+      res = await adopt(wt.worktree, {
+        answersFile: str('answers'),
+        answers: str('answers') ? undefined : { replies: [] },
+        answered_by: str('answered-by'),
+        effort,
+        repoName: path.basename(path.resolve(pos[0])),
+      });
+      // Recorded answers are committed even when the batch is incomplete: they are Patrick's.
+      c = await commitFactory(wt.worktree, {
+        message: `factory: ${name}: ${res.changed ? `profile v${res.version}` : 'decisions'} (${res.status})`,
+        push: flags.push === true, remote, base, holder, home,
+      });
+    } finally {
+      // One process writes and commits: release whether it pushed or not (an unpushed factory branch still
+      // blocks the next lock elsewhere until it is merged into the gate).
+      await releaseConfigLease(wt.worktree, { holder, home });
+    }
     say(c.committed ? `committed ${c.commit.slice(0, 7)} on ${c.branch}: ${c.files.join(', ')}` : `nothing to commit on ${c.branch}`);
     if (c.pushed) say(`pushed ${c.pushed.refspec} to ${c.pushed.remote}`);
     say(`The integrator may merge ${c.branch} into the gate; it reaches main only by Patrick's main merge.`);

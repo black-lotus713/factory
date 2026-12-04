@@ -5,6 +5,7 @@
 // The category is a base letter A-N, or a repo category (O-Z, then OO-ZZ) that the repo profile declares or
 // that the answer itself defines with `new_category: { id, name, description }` (Patrick only; never K/L/M).
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { appendLine, readJsonl, codedError } from './lib/fsutil.mjs';
 import { validate, loadSchema } from './lib/jsonschema.mjs';
@@ -215,11 +216,12 @@ const USAGE = `usage:
   decisions.mjs record <repo> "<verb target>" --question "..." --answer allow|deny --category X
                 --scope "..." --duration effort|permanent --by WHO [--effort E] [--profile-version N]
                 [--categories O,P] [--new-category '{"id":"O","name":"...","description":"..."}']
+                [--holder S --home FACTORY_HOME]   in a git checkout: S must hold factory-config:<repo> (factory-commit lock)
   --categories: the repo category ids the profile declares (a new category is defined only by Patrick)
   decisions.mjs list <repo>
   decisions.mjs signature "<verb>" "<target>"`;
 
-function main(argv) {
+async function main(argv) {
   const [cmd, ...rest] = argv;
   const { pos, flags } = parseArgs(rest);
   switch (cmd) {
@@ -237,6 +239,15 @@ function main(argv) {
       return c.clear ? 0 : 1;
     }
     case 'record': {
+      // In a git checkout (a factory worktree), a decisions line is written only under the factory-config lease (D34).
+      if (spawnSync('git', ['rev-parse', '--git-dir'], { cwd: pos[0], windowsHide: true }).status === 0) {
+        const { assertConfigLease } = await import('./factory-commit.mjs');
+        await assertConfigLease(path.resolve(pos[0]), {
+          holder: typeof flags.holder === 'string' ? flags.holder : undefined,
+          home: typeof flags.home === 'string' ? flags.home : undefined,
+          base: typeof flags.base === 'string' ? flags.base : 'gate',
+        });
+      }
       const answer = {};
       for (const k of ['answer', 'category', 'scope', 'duration']) if (typeof flags[k] === 'string') answer[k] = flags[k];
       if (typeof flags['new-category'] === 'string') answer.new_category = JSON.parse(flags['new-category']);
@@ -262,11 +273,9 @@ function main(argv) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  try {
-    process.exitCode = main(process.argv.slice(2));
-  } catch (err) {
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => {
     console.error(`decisions: ${err.code ? `${err.code}: ` : ''}${err.message}`);
     if (err.followup) console.error(`follow-up: ${err.followup}`);
     process.exitCode = 1;
-  }
+  });
 }

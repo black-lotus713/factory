@@ -166,18 +166,27 @@ async function setupRepo() {
   await adoptRepo();
 }
 
-// Adoption lands on factory/adopt (from gate) in its own worktree, committed and pushed by factory-commit.
+// Adoption lands on factory/adopt (from gate) in its own worktree, committed and pushed by factory-commit, under the
+// factory-config:<repo> lease (taken before the write, released after the push).
 async function adoptRepo() {
-  const { ensureWorktree, commitFactory } = await tool('factory-commit.mjs');
+  const { ensureWorktree, commitFactory, acquireConfigLease, releaseConfigLease } = await tool('factory-commit.mjs');
   const wt = ensureWorktree(REPO, { name: 'adopt', base: 'gate', home: HOME });
-  const { adopt } = await tool('adopt.mjs');
-  const res = await adopt(wt.worktree, { answersFile: ANSWERS, effort: EFFORT, repoName: REPO_NAME });
-  if (res.status !== 'complete') {
-    die(`adopt did not complete (${res.status}); unanswered: ${JSON.stringify(res.unanswered)}; followups: ${JSON.stringify(res.followups)}`);
+  const holder = 'dryrun-setup';
+  const lock = await acquireConfigLease(wt.worktree, { holder, home: HOME, base: 'gate' });
+  log(`lease ${lock.resource} held by ${holder} (sync: ${lock.sync.action})`);
+  try {
+    const { adopt } = await tool('adopt.mjs');
+    const res = await adopt(wt.worktree, { answersFile: ANSWERS, effort: EFFORT, repoName: REPO_NAME });
+    if (res.status !== 'complete') {
+      await releaseConfigLease(wt.worktree, { holder, home: HOME }); // die() exits before finally
+      die(`adopt did not complete (${res.status}); unanswered: ${JSON.stringify(res.unanswered)}; followups: ${JSON.stringify(res.followups)}`);
+    }
+    log(`adopted: profile v${res.version} at ${res.path}`);
+    const c = await commitFactory(wt.worktree, { message: `factory: adopt: profile v${res.version}`, push: true, holder, home: HOME, base: 'gate' });
+    log(`committed .factory on ${c.branch} (${c.files.join(', ')}); pushed ${c.pushed.refspec}; lease ${c.lease}`);
+  } finally {
+    await releaseConfigLease(wt.worktree, { holder, home: HOME });
   }
-  log(`adopted: profile v${res.version} at ${res.path}`);
-  const c = commitFactory(wt.worktree, { message: `factory: adopt: profile v${res.version}`, push: true });
-  log(`committed .factory on ${c.branch} (${c.files.join(', ')}); pushed ${c.pushed.refspec}`);
 }
 
 // The effort's factory worktree: branch factory/dryrun from factory/adopt (no gate merge needed for the dry run).
@@ -211,8 +220,9 @@ ready_for_integration, the integrator merges both into the gate, and the orchest
   no PRs, no issues to close.
 - The remote is a local bare repo (${REMOTE}); main is Patrick's (K). Nothing leaves the machine.
 - The repo's .factory for this effort is in the factory worktree ${FACTORY_WT} (branch factory/dryrun, started
-  from factory/adopt). No growth is expected in this run; if it happens, commit and push with factory-commit and
-  hand factory/dryrun to the integrator as the brief says.
+  from factory/adopt). No growth is expected in this run; if it happens, take the factory-config lease first
+  (factory-commit lock, base gate), then commit and push with factory-commit and hand factory/dryrun to the
+  integrator as the brief says.
 - Concurrency: at most 3 working sessions (two workers and the integrator).
 - When both items are merged into gate, tell Patrick in one batch and stay idle.
 
