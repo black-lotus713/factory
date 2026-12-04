@@ -69,6 +69,33 @@ export function isTrusted(dir, { configFile = path.join(os.homedir(), '.claude.j
   return false;
 }
 
+/**
+ * Folders a launch needs trusted: the repo it starts in plus every --add-dir folder (claude refuses an untrusted
+ * added folder: "Added folder not trusted"). Returns the ones not confirmed trusted.
+ */
+export function untrustedFolders(dirs, opts) {
+  return dirs.filter((d) => isTrusted(d, opts) !== true);
+}
+
+/** Trust instructions for untrusted folders; folders under FACTORY_HOME are covered by trusting FACTORY_HOME once. */
+export function trustInstructionsFor(untrusted, home, again = 'run the same command again') {
+  const norm = (p) => path.resolve(p).toLowerCase();
+  const isUnder = (d) => Boolean(home) && norm(d).startsWith(norm(home) + path.sep);
+  const targets = [...untrusted.filter((d) => !isUnder(d))];
+  if (untrusted.some(isUnder)) targets.push(home);
+  const steps = targets.map((d) => `  cd ${d}\n  claude`).join('\n\n');
+  return [
+    '',
+    `Not trusted yet (or trust could not be confirmed): ${untrusted.join(', ')}.`,
+    'A background session cannot accept the trust prompt itself, and claude refuses an untrusted start folder or',
+    '--add-dir folder (spike T1). Once, by hand, in each folder below (trust covers everything under it):',
+    '',
+    steps,
+    '',
+    `Accept the trust prompt, exit that session (/exit), then ${again}.`,
+  ].join('\n');
+}
+
 export function trustInstructions(dir, again = 'run the same command again') {
   return `
 The folder is not trusted yet (or trust could not be confirmed). A background session cannot accept the
@@ -393,7 +420,7 @@ export function prepareEffort(repoArg, opts = {}) {
     repo, repoName, effort, name, home, effortDir, worktree: wt.worktree, branch: wt.branch, profile: profile.path,
     authority: inForce.path, approved, approvedNow, draft: draft ? draft.path : null, wroteDraft,
     grants: inForce.data.grants, brief: briefPath, state: stateFile,
-    readme: existsSync(readmeFile) ? readmeFile : null, trusted: isTrusted(repo), args, command: commandLine(args), cwd: repo,
+    readme: existsSync(readmeFile) ? readmeFile : null, untrusted: untrustedFolders([repo, effortDir, path.join(home, 'machine')]), args, command: commandLine(args), cwd: repo,
     skill, gateCheck, gateAlert: alertText(gateCheck, { gate }),
   };
 }
@@ -419,10 +446,12 @@ export async function launchOrchestrator(prep) {
     throw codedError('NOT_APPROVED', `no approved authority file for this launch (${prep.draft || prep.authority}): show Patrick the draft and run with --approve after his go`);
   }
   if (!prep.readme) throw codedError('NO_README', `${path.join(prep.effortDir, 'README.md')} is missing: the effort's goal, scope and items (--readme)`);
-  if (prep.trusted !== true) throw codedError('NOT_TRUSTED', trustInstructions(prep.repo));
+  if (prep.untrusted.length) throw codedError('NOT_TRUSTED', trustInstructionsFor(prep.untrusted, prep.home));
   const r = claude(prep.args, { cwd: prep.repo });
   const out = `${r.out}\n${r.err}`;
-  if (/not trusted/i.test(out)) throw codedError('NOT_TRUSTED', trustInstructions(prep.repo));
+  if (/not trusted/i.test(out)) throw codedError('NOT_TRUSTED', `claude said:
+${out.trim()}
+${trustInstructionsFor(untrustedFolders([prep.repo, prep.effortDir, path.join(prep.home, 'machine')]), prep.home)}`);
   const id = launchedId(out);
   if (r.code !== 0 || !id) throw codedError('LAUNCH_FAILED', `launch failed (exit ${r.code}):\n${out}`);
   const st = readFileSync(prep.state, 'utf8');
@@ -487,7 +516,7 @@ async function main(argv) {
     `grants:         ${JSON.stringify(prep.grants)}`,
     `brief:          ${prep.brief}`,
     `state:          ${prep.state}`,
-    `trusted:        ${prep.trusted === true ? 'yes' : prep.trusted === false ? 'NO' : 'unknown'}`,
+    `trusted:        ${prep.untrusted.length ? 'NO: ' + prep.untrusted.join(', ') : 'yes'}`,
     '',
     `launch (from ${prep.cwd}):`,
     `  ${prep.command}`,
@@ -498,7 +527,7 @@ async function main(argv) {
   if (warn) console.log(`\n${warn}`);
   if (prep.gateAlert) console.log(`\n${prep.gateAlert}`);
   if (flags.print === true) {
-    if (prep.trusted !== true) console.log(trustInstructions(prep.repo, 'start the effort'));
+    if (prep.untrusted.length) console.log(trustInstructionsFor(prep.untrusted, prep.home, 'start the effort'));
     return 0;
   }
   const id = await launchOrchestrator(prep);

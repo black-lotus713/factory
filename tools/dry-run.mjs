@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, cpSync
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  isTrusted, trustInstructions as trustText, renderBrief, orchestratorVars, claude,
+  isTrusted, trustInstructions as trustText, untrustedFolders, trustInstructionsFor, renderBrief, orchestratorVars, claude,
   launchPrompt as genericLaunchPrompt, launchArgs, launchedId,
 } from './start-effort.mjs';
 
@@ -108,6 +108,8 @@ async function tool(name) {
 // ---------- trust (spike T1): isTrusted is start-effort.mjs's ----------
 
 const trustInstructions = () => trustText(REPO, 'run "npm run dry-run" again');
+// claude refuses an untrusted start folder and an untrusted --add-dir folder ("Added folder not trusted").
+const launchFoldersUntrusted = () => untrustedFolders([REPO, EFFORT_DIR, path.join(HOME, 'machine')]);
 
 // ---------- setup ----------
 
@@ -290,7 +292,9 @@ async function launchOrchestrator(orchName, replaces) {
   log(`launching: claude ${args.slice(0, -1).join(' ')} "<launch prompt>"`);
   const r = claude(args, { cwd: REPO });
   const out = `${r.out}\n${r.err}`;
-  if (/not trusted/i.test(out)) die(`claude said (exit ${r.code}):\n${out.trim()}\n\n${trustInstructions()}`, 2);
+  if (/not trusted/i.test(out)) {
+    die(`claude said (exit ${r.code}):\n${out.trim()}\n${trustInstructionsFor(launchFoldersUntrusted(), HOME, 'run "npm run dry-run" again')}`, 2);
+  }
   const id = launchedId(out);
   if (r.code !== 0 || !id) die(`launch failed (exit ${r.code}):\n${out}`);
   const runInfo = readJson(RUN_FILE, { orchestrators: [] });
@@ -311,8 +315,8 @@ async function launchOrchestrator(orchName, replaces) {
 async function start() {
   log('npm run dry-run starts real Claude Code sessions and costs money.');
   await setupRepo();
-  const trusted = isTrusted(REPO);
-  if (trusted !== true) die(trustInstructions(), 2);
+  const untrusted = launchFoldersUntrusted();
+  if (untrusted.length) die(trustInstructionsFor(untrusted, HOME, 'run "npm run dry-run" again'), 2);
   if (existsSync(RUN_FILE) && readJson(RUN_FILE, { orchestrators: [] }).orchestrators.length) {
     die(`This dry run was already started (${RUN_FILE}). Use "npm run dry-run -- check", "-- restart", or "-- reset" to start over.`);
   }
