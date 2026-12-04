@@ -10,10 +10,14 @@
 //      grantable; the orchestrator holds no category). An approved version with the same grants is reused;
 //      otherwise the next version is written as a DRAFT (authority-vN.draft.md: not a version, not hashed).
 //      --approve (the skill passes it only after Patrick's go) turns exactly the draft he was shown into the
-//      immutable authority-vN.md with approved_by/approved_at (D41). The launch refuses without that.
+//      immutable authority-vN.md with approved_by/approved_at (D41). --approve needs the grants again, and they must
+//      render exactly that draft (D55); approved_by is only patrick or patrick-direct (D53). The launch refuses
+//      without an approved version.
 //   4. The orchestrator brief (briefs/orchestrator.md with briefs/core.md), sessions\<name>.parent and state.md.
 //   5. Trust (spike T1: ~/.claude.json, fails closed), then `claude --bg ...` from the main checkout, with the brief
 //      as a file and no quotes in the prompt. --print does 1-4 and prints the launch command instead (no session).
+//      After the launch the orchestrator is registered for the heartbeat hook (tools/heartbeat.mjs register: its
+//      name, status dir and the printed id; D57), since a `claude --bg` session gets no FACTORY_* env.
 // Warnings (never refusals): the repo's installed .claude/skills/orchestrate/SKILL.md differs from this factory's
 // rendering (diff shown; D42), and the gate holds factory/install commits (tools/check-gate.mjs; an ALERT, D43).
 //
@@ -28,10 +32,11 @@ import { codedError } from './lib/fsutil.mjs';
 import { ensureWorktree, factoryWorktreePath, factoryBranch, factoryHome } from './factory-commit.mjs';
 import {
   loadProfile, loadAuthority, renderAuthority, PATRICK_ONLY, writeAuthorityDraft, loadAuthorityDraft, approveAuthorityDraft,
-  authorityDraftPath,
+  authorityDraftPath, APPROVERS,
 } from './profile.mjs';
 import { renderSkill, SKILL_PATH } from './install.mjs';
 import { checkGate, alertText } from './check-gate.mjs';
+import { register as registerHeartbeat } from './heartbeat.mjs';
 
 /** The base factory: FACTORY_DIR if set, else the folder this script lives in (C:\factory). */
 export const factoryDir = () => path.resolve(process.env.FACTORY_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -300,6 +305,14 @@ export function prepareEffort(repoArg, opts = {}) {
     throw codedError('ALREADY_STARTED', `effort ${effort} already has orchestrator ${id} (${stateFile}); a restart follows the restart protocol, not start-effort`);
   }
   if (opts.grants !== undefined) checkEffortGrants(opts.grants);
+  // --approve approves only what Patrick was shown: his grants must be given again and render exactly the draft (D55).
+  if (opts.approve && opts.grants === undefined) {
+    throw codedError('GRANTS_REQUIRED', '--approve needs the grants again (--grants or --grants-file), exactly as for --print: they must render the draft Patrick approved');
+  }
+  const approvedBy = opts.approvedBy ?? 'patrick';
+  if (opts.approve && !APPROVERS.includes(approvedBy)) {
+    throw codedError('INVALID_APPROVER', `--approved-by must be ${APPROVERS.join(' or ')} (only Patrick approves authority), got ${JSON.stringify(approvedBy)}`);
+  }
 
   // 1. adopted?
   assertAdopted(repo, { effort, base, remote, home });
@@ -320,19 +333,32 @@ export function prepareEffort(repoArg, opts = {}) {
   let draft = loadAuthorityDraft(effortDir);
   let wroteDraft = false;
   let approvedNow = false;
+  const lf = (t) => t.replace(/\r\n/g, '\n');
   const reusable = authority?.approved && (opts.grants === undefined || sameGrants(authority.data.grants, opts.grants));
-  if (opts.grants !== undefined && !reusable) {
-    const text = renderAuthority(profile.profile, {
-      effort, version: (authority?.version || 0) + 1, grants: opts.grants, profile_version: profile.version,
-    });
-    const lf = (t) => t.replace(/\r\n/g, '\n');
-    if (!draft || lf(draft.text) !== lf(text)) {
-      if (opts.approve) {
-        // Never approve a text Patrick has not seen. Nothing is written either, so a retried --approve can't
-        // approve it: only --print writes a draft (the one Patrick is shown).
-        throw codedError('DRAFT_CHANGED', `the authority draft ${authorityDraftPath(effortDir, (authority?.version || 0) + 1)} is new or changed `
-          + '(grants or profile differ from the draft shown): run with --print, show Patrick the draft, then --approve');
+  const nextVersion = (authority?.version || 0) + 1;
+  const render = () => renderAuthority(profile.profile, { effort, version: nextVersion, grants: opts.grants, profile_version: profile.version });
+  if (opts.approve) {
+    // Nothing is written on a refusal, so a retried --approve can't approve an unseen text: only --print writes a
+    // draft (the one Patrick is shown).
+    if (draft) {
+      if (draft.data.profile_version !== profile.version) {
+        throw codedError('STALE_DRAFT', `${draft.path} was rendered from profile v${draft.data.profile_version}, now v${profile.version}: run with --print and show Patrick the new draft`);
       }
+      if (lf(render()) !== lf(draft.text)) {
+        throw codedError('DRAFT_CHANGED', `the grants given do not render exactly the draft ${draft.path} Patrick was shown: `
+          + 'run with --print and his grants, show him that draft, then --approve with the same grants');
+      }
+      approveAuthorityDraft(effortDir, { by: approvedBy, expectText: draft.text });
+      authority = loadAuthority(effortDir);
+      draft = null;
+      approvedNow = true;
+    } else if (!reusable) {
+      throw codedError(authority?.approved ? 'DRAFT_CHANGED' : 'NO_DRAFT', `no draft ${authorityDraftPath(effortDir, nextVersion)} matches these grants `
+        + '(none was shown, or the grants or profile differ): run with --print, show Patrick the draft, then --approve with the same grants');
+    }
+  } else if (opts.grants !== undefined && !reusable) {
+    const text = render();
+    if (!draft || lf(draft.text) !== lf(text)) {
       writeAuthorityDraft(effortDir, text);
       wroteDraft = true;
       draft = loadAuthorityDraft(effortDir);
@@ -340,17 +366,6 @@ export function prepareEffort(repoArg, opts = {}) {
   } else if (reusable && draft) {
     rmSync(draft.path, { force: true }); // superseded: the approved version with these grants stands
     draft = null;
-  }
-  if (opts.approve && draft) {
-    if (draft.data.profile_version !== profile.version) {
-      throw codedError('STALE_DRAFT', `${draft.path} was rendered from profile v${draft.data.profile_version}, now v${profile.version}: run with --print and show Patrick the new draft`);
-    }
-    approveAuthorityDraft(effortDir, { by: opts.approvedBy || 'patrick', expectText: draft.text });
-    authority = loadAuthority(effortDir);
-    draft = null;
-    approvedNow = true;
-  } else if (opts.approve && !authority?.approved) {
-    throw codedError('NO_DRAFT', `nothing to approve in ${effortDir}: pass Patrick's grants (--grants or --grants-file) and --print first`);
   }
   if (!authority && !draft) throw codedError('NO_AUTHORITY', `no authority file in ${effortDir}: pass Patrick's grants (--grants or --grants-file)`);
   // The brief names the file the orchestrator will run under: the approved version, or the draft's final path.
@@ -383,8 +398,21 @@ export function prepareEffort(repoArg, opts = {}) {
   };
 }
 
-/** Step 5: launch the prepared orchestrator. Fails closed on trust; records the id in state.md. Returns the id. */
-export function launchOrchestrator(prep) {
+/**
+ * Register the launched orchestrator for the heartbeat hook (D57): name, status dir and id. No cwd: it runs in the
+ * main checkout, which Patrick's own sessions share, so only its session id identifies it. Never fails the launch.
+ */
+export async function registerOrchestrator(prep, id) {
+  try {
+    return await registerHeartbeat({ home: prep.home, name: prep.name, statusDir: path.join(prep.effortDir, 'status'), id });
+  } catch (err) {
+    console.error(`start-effort: heartbeat registration failed (${err.message}); the orchestrator runs without heartbeats`);
+    return null;
+  }
+}
+
+/** Step 5: launch the prepared orchestrator. Fails closed on trust; records the id in state.md and the heartbeat registry. Resolves to the id. */
+export async function launchOrchestrator(prep) {
   // Never without an approved authority file (D41): re-checked from disk, not only from prep.
   const current = loadAuthority(prep.effortDir);
   if (!prep.approved || prep.draft || !current?.approved || current.path !== prep.authority || loadAuthorityDraft(prep.effortDir)) {
@@ -399,6 +427,7 @@ export function launchOrchestrator(prep) {
   if (r.code !== 0 || !id) throw codedError('LAUNCH_FAILED', `launch failed (exit ${r.code}):\n${out}`);
   const st = readFileSync(prep.state, 'utf8');
   writeFileSync(prep.state, st.replace(/^orchestrator_id:.*$/m, `orchestrator_id: ${id}`), 'utf8');
+  await registerOrchestrator(prep, id);
   return id;
 }
 
@@ -426,8 +455,9 @@ const USAGE = `usage:
     K, L and M never; reused if unchanged), the orchestrator brief, .parent and state.md, then launches
     claude --bg from the repo's main checkout. --print: everything but the launch; prints the command.
     Authority: a new or changed authority is written as a DRAFT (authority-vN.draft.md); --approve (only after
-    Patrick's go on that draft) makes it the immutable authority-vN.md with approved_by/approved_at. The launch
-    refuses without an approved authority. --approved-by (default patrick).
+    Patrick's go on that draft, with the same --grants/--grants-file again: they must render exactly that draft)
+    makes it the immutable authority-vN.md with approved_by/approved_at. The launch refuses without an approved
+    authority. --approved-by patrick (default) or patrick-direct; nothing else.
     Warns (never refuses) when the repo's installed orchestrate skill differs from this factory's, and ALERTs when
     the gate holds factory/install commits (tools/check-gate.mjs).
     Launching starts a real background session (costs money).`;
@@ -471,7 +501,7 @@ async function main(argv) {
     if (prep.trusted !== true) console.log(trustInstructions(prep.repo, 'start the effort'));
     return 0;
   }
-  const id = launchOrchestrator(prep);
+  const id = await launchOrchestrator(prep);
   console.log(`\norchestrator ${prep.name} launched: id ${id}`);
   console.log(`Watch: claude attach ${prep.name}   (left arrow: agent view, Ctrl+Z: shell)`);
   return 0;
