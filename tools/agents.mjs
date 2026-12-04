@@ -42,7 +42,8 @@ const lower = (v) => (typeof v === 'string' ? v.toLowerCase() : null);
  * listing carries one). Unlike leases.parseAgents, entries without a name are kept (they can still match by id).
  */
 export function listAgents(jsonText) {
-  const text = String(jsonText ?? '').trim();
+  // PowerShell 5.1's Set-Content -Encoding UTF8 (the watchdog's listing file) writes a BOM.
+  const text = String(jsonText ?? '').replace(/^\uFEFF/, '').trim();
   if (!text) return [];
   let raw;
   try { raw = JSON.parse(text); } catch {

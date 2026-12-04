@@ -25,6 +25,11 @@
   - Gone: restart it ONCE with `claude --bg --resume <id>` (no flags, so it keeps its id). If that fails, or the
     orchestrator has been restarted by the watchdog before and died again, notify Patrick instead. A restart that
     fails with a usage-limit message holds instead (and does not count as the one restart).
+  - Every resume (restart, wake, probe) passes the FULL session id (D69): state.md keeps the short id `claude --bg`
+    printed, and tools/agents.mjs resolves it against the listing (by id prefix and name; not found or ambiguous =>
+    nothing resumed, one notification), because a short id can open the interactive resume picker, which blocks
+    the background session forever. After every resume the listing is read again: blocked (status waiting or
+    state blocked) is a failure, notified once and never retried.
   Its own record is <EffortDir>\watchdog.json (restarts and notifications); its log is <EffortDir>\watchdog.log.
   To re-arm the one restart after Patrick has dealt with a failure, delete watchdog.json.
   To drop a usage hold by hand: node C:\factory\tools\usage-limit.mjs hold clear
@@ -65,13 +70,14 @@ $recordFile = Join-Path $EffortDir 'watchdog.json'
 $logFile = Join-Path $EffortDir 'watchdog.log'
 $agentsFile = Join-Path $EffortDir 'watchdog-agents.json'
 $usageLimit = Join-Path $PSScriptRoot 'usage-limit.mjs'
+$agentsTool = Join-Path $PSScriptRoot 'agents.mjs'
 
 # Prompts carry no quotes (spike: quoting breaks prompts in PowerShell).
 $restartPrompt = 'Watchdog restart: you were stopped. Run the restart protocol in your brief now, then carry on.'
 # The wake prompt is self-contained (D66): an orchestrator launched before D66 runs on a brief rendered at its launch,
 # without the interrupted-child step, so the prompt spells that step out. The quoted child message comes last.
 $wakePrompt = 'Watchdog wake: a usage limit stopped every session of this effort and has reset now. Run the restart protocol in your brief now, with this addition. ' +
-  'A child that is missing, stopped by the limit, gets the missing-session policy in your brief: claude --bg --resume with its id and no flags, its inbox rung after. ' +
+  "A child that is missing, stopped by the limit, gets the missing-session policy in your brief: claude --bg --resume with its FULL id and no flags, never the short id, its inbox rung after. Get the full id with node $agentsTool resolve and the child id and --name and the child name, and right after the resume run node $agentsTool check with the full id: blocked or gone goes to Patrick, never retried. " +
   'A child that is listed idle in a working state, launching, planning, building or checking, not final and not holding, whose heartbeat file is older than 20 minutes was interrupted: ' +
   'send it this exact text, which is the rest of this prompt: You were interrupted. Re-read your status file and inbox, then carry on.'
 
@@ -218,6 +224,18 @@ function Test-Alive($agent) {
   return 'gone'
 }
 
+# The orchestrator's FULL session id from the saved listing (D69): `claude --bg --resume <short id>` can open the
+# interactive resume picker inside the background session, which then blocks forever. tools/agents.mjs resolve
+# fails closed (not found, ambiguous, no full id); returns @{ id; error }.
+function Resolve-FullId([string]$name, [string]$id) {
+  $argList = @($agentsTool, 'resolve', $id, '--agents-file', $agentsFile)
+  if ($name) { $argList += @('--name', $name) }
+  $r = Invoke-Native 'node' $argList
+  if ($r.code -ne 0) { return [pscustomobject]@{ id = $null; error = "$($r.out)".Trim() } }
+  try { $j = $r.out | ConvertFrom-Json } catch { return [pscustomobject]@{ id = $null; error = "unreadable resolve output: $($r.out)" } }
+  return [pscustomobject]@{ id = "$($j.id)"; error = $null }
+}
+
 # Resume the orchestrator (no flags, same id) with a prompt; the output is checked for a usage-limit message, which
 # holds (re-holds with -Replace: the new reset time replaces the passed one). Returns { code, out, limit, held }.
 function Resume-Orchestrator([string]$id, [string]$prompt, [string]$source, [switch]$Replace) {
@@ -294,8 +312,15 @@ if ($null -ne $hs -and $null -ne $hs.hold -and $hs.held_effort) {
     exit 0
   }
   $what = 'wake'; if ($probe) { $what = 'probe' }
-  Write-WatchLog "${what}: resuming $name ($id) with claude --bg --resume and the usage-limit wake prompt"
-  $res = Resume-Orchestrator $id $wakePrompt $what -Replace
+  $full = Resolve-FullId $name $id
+  if (-not $full.id) {
+    # Nothing resumed; the effort stays held and the next tick tries the lookup again (one notification).
+    Write-WatchLog "${what}: no full session id for $name ($id): $($full.error); nothing resumed"
+    Send-NotificationOnce $record $id 'resolve-failed' "Watchdog could not find the full session id of orchestrator $name ($id) in claude agents --json --all, so it resumed nothing: $($full.error)"
+    exit 1
+  }
+  Write-WatchLog "${what}: resuming $name ($($full.id)) with claude --bg --resume and the usage-limit wake prompt"
+  $res = Resume-Orchestrator $full.id $wakePrompt $what -Replace
   Write-WatchLog "$what resume exit $($res.code) : $("$($res.out)".Trim())"
   if ($null -ne $res.limit) {
     Write-WatchLog "${what}: still limited ($($res.limit.raw)); hold now until $(ConvertTo-Iso $res.held.hold.resets_at)"
@@ -308,6 +333,20 @@ if ($null -ne $hs -and $null -ne $hs.hold -and $hs.held_effort) {
   }
   if ($probe) { $w = Invoke-UsageLimit @('hold', 'woken', '--effort', $EffortDir, '--lifted') } else { $w = Invoke-UsageLimit @('hold', 'woken', '--effort', $EffortDir) }
   Write-WatchLog "${what}: orchestrator resumed; effort woken (hold cleared: $($w.cleared))"
+  # Right after the resume (D69): blocked (waiting in a tool or the resume picker) or gone is a failure. Report it
+  # once; never resume again from here (a blocked one is left to Patrick; a gone one gets the normal path's one restart).
+  Start-Sleep -Seconds $WaitSeconds
+  try { $agent = Get-Orchestrator $name $id } catch { $agent = $null }
+  $after = Test-Alive $agent
+  Write-WatchLog "after ${what}: $after"
+  if ($after -eq 'blocked') {
+    Send-NotificationOnce $record $id 'blocked' "Orchestrator $name was resumed after the usage limit but is blocked, waiting in a tool or picker; it hears nobody. Not retried. Attach: claude attach $name"
+    exit 1
+  }
+  if ($after -ne 'alive') {
+    Send-NotificationOnce $record $id 'wake-failed' "Watchdog resumed orchestrator $name after the usage limit but it is $after. Check it: claude attach $name"
+    exit 1
+  }
   Send-Notification 'Factory: effort resumed after usage limit' "Orchestrator $name was resumed and runs its restart protocol. Watch: claude attach $name"
   exit 0
 }
@@ -347,10 +386,16 @@ if ($already.Count -gt 0) {
   exit 0
 }
 
-Write-WatchLog "restarting $name ($id) with claude --bg --resume"
+$full = Resolve-FullId $name $id
+if (-not $full.id) {
+  Write-WatchLog "no full session id for $name ($id): $($full.error); not restarting"
+  Send-NotificationOnce $record $id 'resolve-failed' "Watchdog could not find the full session id of orchestrator $name ($id) in claude agents --json --all, so it did not restart it: $($full.error)"
+  exit 1
+}
+Write-WatchLog "restarting $name ($($full.id)) with claude --bg --resume"
 $record.restarts = @($record.restarts) + [pscustomobject]@{ id = $id; name = $name; at = (Get-Date).ToUniversalTime().ToString('o') }
 Save-Record $record
-$res = Resume-Orchestrator $id $restartPrompt 'restart'
+$res = Resume-Orchestrator $full.id $restartPrompt 'restart'
 $code = $res.code
 Write-WatchLog "resume exit $code : $("$($res.out)".Trim())"
 if ($null -ne $res.limit) {
@@ -370,6 +415,11 @@ Start-Sleep -Seconds $WaitSeconds
 try { $agent = Get-Orchestrator $name $id } catch { $agent = $null }
 $health = Test-Alive $agent
 Write-WatchLog "after restart: $health"
+if ($health -eq 'blocked') {
+  # D69: the same key as the main path's blocked notice, so Patrick gets one notification, and no further resume.
+  Send-NotificationOnce $record $id 'blocked' "Watchdog restarted orchestrator $name ($id) but it is blocked, waiting in a tool or picker; it hears nobody. Not retried. Attach: claude attach $name"
+  exit 1
+}
 if ($health -ne 'alive') {
   Send-NotificationOnce $record $id 'restart-failed' "Watchdog restarted orchestrator $name ($id) but it is $health. Check it: claude attach $name"
   exit 1
