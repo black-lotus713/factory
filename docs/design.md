@@ -851,6 +851,10 @@ When an effort closes, its folder is archived outside git and only a summary is 
 
 ## 16. Open items
 
+- **Effort levels per role (Patrick, later):** only the orchestrator's is fixed (`medium`, D64). The launch
+  commands in the orchestrator and coordinator briefs leave `--effort <effort level>` to the launching session's
+  judgment, and escalation copies (`--resume <id> --model opus`) pass none. Patrick will give levels per tier or
+  role; then one table feeds both briefs and §4, and escalation copies pass it explicitly.
 - **Heartbeat registry gaps (D57):** a session's first tool calls, before its parent registers the printed id, get
   no heartbeat when it runs in the main checkout (the orchestrator); a session the parent forgot to register gets
   none at all. Not yet checked against a live `claude --bg` session that its hook input carries the full
