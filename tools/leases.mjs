@@ -14,6 +14,8 @@ export const BLOCKED_LIMIT_MS = 15 * 60 * 1000;
 /** Start-time reads on reconcile (D60): attempts, and the wait before each retry (doubled each time). */
 export const START_TIME_ATTEMPTS = 3;
 export const START_TIME_BACKOFF_MS = 250;
+/** Hard timeout of one start-time read (spawnSync), so a hung PowerShell can't stall reconcile (D61). */
+export const START_TIME_READ_TIMEOUT_MS = 5000;
 const DEAD_STATUSES = new Set(['stopped', 'exited', 'killed', 'dead', 'failed', 'terminated', 'completed']);
 
 /** Defaults for well-known resources (design.md §12.2/§12.3). Explicit declarations win. */
@@ -258,7 +260,7 @@ export function pidAlive(pid) {
 
 /**
  * When the process with this pid started, as an ISO string (ms precision), or null if it can't be read (no such
- * process, access denied, timeout). Windows: one PowerShell Get-Process call (about a second; used only on lease
+ * process, access denied, timeout after START_TIME_READ_TIMEOUT_MS). Windows: one PowerShell Get-Process call (about a second; used only on lease
  * requests that carry a pid and on reconcile of such entries); elsewhere `ps -o lstart=`. Both reads of one
  * process come from the same source, so an exact comparison is safe.
  */
@@ -268,9 +270,9 @@ export function processStartTime(pid) {
   if (process.platform === 'win32') {
     r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
       `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
-    { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    { encoding: 'utf8', windowsHide: true, timeout: START_TIME_READ_TIMEOUT_MS });
   } else {
-    r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 15000, env: { ...process.env, LC_ALL: 'C' } });
+    r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: START_TIME_READ_TIMEOUT_MS, env: { ...process.env, LC_ALL: 'C' } });
   }
   if (r.error || r.status !== 0) return null;
   const text = String(r.stdout || '').trim();
@@ -301,25 +303,36 @@ async function readStartTime(pid, { isAlive, startTimeOf, attempts, backoffMs })
 }
 
 /**
- * Why a session is stale: { revoke: reason }, { unconfirmed: reason } or null if it's alive. Mutates
- * entry.blocked_since. A process holder (recorded pid) is live exactly while its process is: the agents list doesn't
- * know it. With a recorded start time (D56) the process must also be the same one: a different start time (the pid
- * was reused) is stale. A start time that can't be read (after retries) while the pid is alive is unconfirmed: the
- * entry stays and is reported, never revoked (D60). Without a recorded start time (older entries, or unreadable at
- * request) the pid alone decides, as before.
+ * Verdict on a process holder (recorded pid): { revoke: reason }, { unconfirmed: reason } or null if it's alive. It is
+ * live exactly while its process is: the agents list doesn't know it. With a recorded start time (D56) the process
+ * must also be the same one: a different start time (the pid was reused) is stale. A start time that can't be read
+ * (after retries) while the pid is alive is unconfirmed: the entry stays and is reported, never revoked (D60). Without
+ * a recorded start time (older entries, or unreadable at request) the pid alone decides, as before. Slow (it may spawn
+ * PowerShell and retry): reconcile runs it outside the ledger lock (D61).
  */
-async function staleReason(entry, agent, nowMs, ctx, read) {
-  if (Number.isInteger(entry.pid)) {
-    if (!read.isAlive(entry.pid)) return { revoke: `holder process ${entry.pid} has exited` };
-    if (!entry.pid_started) return null;
-    const r = await readStartTime(entry.pid, read);
-    if (r.exited) return { revoke: `holder process ${entry.pid} has exited` };
-    if (r.started == null) {
-      return { unconfirmed: `holder process ${entry.pid} is alive but its start time can't be read after ${read.attempts} attempts (recorded ${entry.pid_started}); left held, not confirmed` };
-    }
-    if (r.started !== entry.pid_started) return { revoke: `pid ${entry.pid} was reused (process started ${r.started}, holder started ${entry.pid_started})` };
-    return null;
+async function pidVerdict(entry, read) {
+  if (!read.isAlive(entry.pid)) return { revoke: `holder process ${entry.pid} has exited` };
+  if (!entry.pid_started) return null;
+  const r = await readStartTime(entry.pid, read);
+  if (r.exited) return { revoke: `holder process ${entry.pid} has exited` };
+  if (r.started == null) {
+    return { unconfirmed: `holder process ${entry.pid} is alive but its start time can't be read after ${read.attempts} attempts (recorded ${entry.pid_started}); left held, not confirmed` };
   }
+  if (r.started !== entry.pid_started) return { revoke: `pid ${entry.pid} was reused (process started ${r.started}, holder started ${entry.pid_started})` };
+  return null;
+}
+
+/** Fields that identify one pid entry: a verdict read from a snapshot applies only while they are all unchanged (D61). */
+function sameEntry(a, b) {
+  return a.session === b.session && a.pid === b.pid && (a.pid_started ?? null) === (b.pid_started ?? null)
+    && (a.granted_at ?? null) === (b.granted_at ?? null);
+}
+
+/**
+ * Why an agent session is stale: { revoke: reason } or null if it's alive. Mutates entry.blocked_since. Runs under
+ * the lock (cheap: the agents list is already read).
+ */
+function agentStaleReason(entry, agent, nowMs, ctx) {
   if (!agent) return { revoke: 'no agent session with this name' };
   if (DEAD_STATUSES.has(agent.status)) return { revoke: `agent status is ${agent.status}` };
   if (agent.state === 'blocked') {
@@ -340,6 +353,9 @@ async function staleReason(entry, agent, nowMs, ctx, read) {
  * Compare the ledger with live agents. Stale holders and queued requests are revoked (logged)
  * and queues promoted. Holders past max_hold_minutes are reported as overdue, never revoked. Process entries whose
  * pid is alive but whose recorded start time can't be read are reported as unconfirmed (logged), never revoked (D60).
+ * Process entries are judged from a snapshot of the ledger, outside the lock (D61): the lock is then taken and a
+ * verdict applied only to an entry still there with the same session, pid, pid_started and granted_at; a pid entry
+ * changed or added in between is skipped this round (left as it is, not reported).
  * isAlive/startTimeOf/startTimeAttempts/startTimeBackoffMs are injectable (tests and checks; the CLI uses the defaults).
  */
 export async function reconcile(home, {
@@ -350,6 +366,19 @@ export async function reconcile(home, {
   const nowMs = now ?? Date.now();
   const byName = new Map();
   for (const a of agents) if (a && a.name) byName.set(a.name, a);
+  // Phase 1, no lock: judge every process entry of a snapshot (PowerShell reads and D60 retries happen here).
+  const verdicts = new Map();
+  const keyOf = (id, was, session) => JSON.stringify([id, was, session]);
+  const snapshot = await readLedger(home);
+  for (const [id, res] of Object.entries(snapshot.resources)) {
+    for (const [was, list] of [['holder', res.holders || []], ['queued', res.queue || []]]) {
+      for (const entry of list) {
+        if (!Number.isInteger(entry.pid)) continue;
+        verdicts.set(keyOf(id, was, entry.session), { entry, verdict: await pidVerdict(entry, read) });
+      }
+    }
+  }
+  // Phase 2, under the lock: apply verdicts to unchanged entries; agent entries are judged here.
   return mutate(home, async (ledger, ctx) => {
     const revoked = [];
     const granted = [];
@@ -359,7 +388,14 @@ export async function reconcile(home, {
       for (const list of [res.holders, res.queue]) {
         const was = list === res.holders ? 'holder' : 'queued';
         for (const entry of [...list]) {
-          const verdict = await staleReason(entry, byName.get(entry.session), nowMs, ctx, read);
+          let verdict;
+          if (Number.isInteger(entry.pid)) {
+            const v = verdicts.get(keyOf(id, was, entry.session));
+            if (!v || !sameEntry(v.entry, entry)) continue; // changed since the snapshot: next round
+            verdict = v.verdict;
+          } else {
+            verdict = agentStaleReason(entry, byName.get(entry.session), nowMs, ctx);
+          }
           if (verdict?.revoke) {
             const r = revokeIn(id, res, entry.session, verdict.revoke, 'reconcile', ctx, nowMs);
             if (r) revoked.push(r);
