@@ -41,6 +41,12 @@ Run this before anything else, every time you start, including the first time:
 
 1. Read `state.md`; note `last reconciled`. Make sure the factory worktree exists (it does nothing if it does):
    `node {{factory_dir}}\tools\factory-commit.mjs ensure {{repo_dir}} --name {{effort}} --base {{gate_branch}}`.
+   Check that the authority file you run under carries `approved_by` and `approved_at` in its json block; if not,
+   hold everything and tell Patrick (an unapproved file grants nothing).
+   **Gate backstop:** `node {{factory_dir}}\tools\check-gate.mjs {{repo_dir}} --gate {{gate_branch}} --main {{main_branch}} --fetch`.
+   Exit 3 is an ALERT: `factory/install` (the repo's launcher, M) was merged into {{gate_branch}}. Tell Patrick at
+   once with the printed text, tell the integrator to merge nothing more into {{gate_branch}} until he answers, and
+   never revert or rewrite it yourself or through a session. Run it again before each hand-off to the integrator.
 2. Run `claude agents --json --all` (save it to {{effort_dir}}\agents.json) and `ListAgents`. Match every
    session in `state.md` by name: live or missing, `status`, `state`, and its status file's `updated`.
 3. If you replaced another orchestrator: rewrite the `.parent` file of every session whose parent was the old
@@ -134,7 +140,9 @@ node {{factory_dir}}\tools\factory-commit.mjs lock {{repo_dir}} --name {{effort}
 
 - `LEASE_BUSY`: another effort is writing; try again later (keep the need open).
 - `PENDING_FACTORY_MERGE` or `NEEDS_GATE_MERGE`: a factory branch (maybe yours) is not merged into
-  {{gate_branch}} yet; ask the integrator to merge it, then lock again.
+  {{gate_branch}} yet, and `.factory` stays closed to every effort until it is (fail closed). The error names the
+  blocking branch: ask the integrator to merge it, and name that branch to Patrick in your next batch (another
+  effort's branch may be waiting on him). Then lock again.
 - `REBASE_CONFLICT`: the rebase was aborted and nothing changed. Never resolve it: hold the need for Patrick
   (a conflict inside `.factory\` is M).
 
@@ -178,8 +186,10 @@ asked twice. It prints JSON:
 3. **New authority version** when `needsNewAuthority` is true: the current grants plus the new one (K, L and M
    are refused):
    ```
-   node {{factory_dir}}\tools\profile.mjs render-authority {{factory_wt}} --effort {{effort}} --grants '<json>' --write {{effort_dir}}
+   node {{factory_dir}}\tools\profile.mjs render-authority {{factory_wt}} --effort {{effort}} --grants '<json>' --write {{effort_dir}} --approved-by patrick
    ```
+   `--approved-by patrick` records that his recorded answer approved it (D25); use it only for a version rendered
+   from his clear answer. Without it the file is only a draft (`authority-vN.draft.md`) and grants nothing.
    Then stop the session and **resume it as a copy** with the new grant:
    `claude --bg --resume <id> --name <same name> --add-dir {{effort_dir}} --permission-mode auto "<launch prompt naming the new authority version and categories>"`.
    Record the new id; re-send the answer.
