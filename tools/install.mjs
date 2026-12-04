@@ -16,12 +16,15 @@
 // through tools/factory-commit.mjs's install mode (allowlist: exactly those two paths; nothing in .factory/).
 // --push pushes factory/install by explicit refspec. Patrick merges factory/install himself; the integrator never
 // does. Idempotent: no change => nothing committed; a newer factory version updates the files and prints the diff.
+// Serialised (D46): the whole run holds the exclusive lease factory-install:<repo> (tools/leases.mjs, FACTORY_HOME),
+// recorded with this process's pid; busy => LEASE_BUSY, nothing written. Released at the end, also on failure.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { codedError } from './lib/fsutil.mjs';
 import { ensureWorktree, commitInstall, INSTALL_BRANCH } from './factory-commit.mjs';
+import { request as leaseRequest, release as leaseRelease, readLedger } from './leases.mjs';
 import { factoryDir, mainCheckout } from './start-effort.mjs';
 
 export const SKILL_PATH = '.claude/skills/orchestrate/SKILL.md';
@@ -91,12 +94,34 @@ function writeIfChanged(wt, rel, text) {
   return true;
 }
 
+/** The install lease's resource name for a repo (basename of its main checkout). */
+export const installResource = (repo) => `factory-install:${path.basename(repo)}`;
+
 /**
- * Install (or update) the launcher on factory/install. Returns
- * { repo, worktree, branch, written, committed, commit, files, diff, pushed }.
+ * Install (or update) the launcher on factory/install, holding factory-install:<repo> for the whole run. Returns
+ * { repo, worktree, branch, written, committed, commit, files, diff, pushed, lease }.
  */
-export function install(repoArg, { withHeartbeat = false, push = false, base = 'main', remote = 'origin', home, factory = factoryDir() } = {}) {
+export async function install(repoArg, opts = {}) {
   const repo = mainCheckout(repoArg);
+  const resource = installResource(repo);
+  const holder = (opts.holder || process.env.FACTORY_SESSION || '').trim() || `install-${process.pid}`;
+  const r = await leaseRequest(opts.home, {
+    resource, kind: 'exclusive', holder: { session: holder, effort: 'install', repo: path.basename(repo), pid: process.pid },
+  });
+  if (r.status !== 'granted') {
+    await leaseRelease(opts.home, { resource, session: holder });
+    const res = (await readLedger(opts.home)).resources[resource];
+    const by = (res?.holders || []).map((h) => `${h.session}${h.pid ? ` (pid ${h.pid})` : ''}`).join(', ') || 'another run';
+    throw codedError('LEASE_BUSY', `${resource} is held by ${by}: another install of this repo is running; nothing written. Try again after it ends`);
+  }
+  try {
+    return { ...installLocked(repo, opts), lease: { resource, holder } };
+  } finally {
+    await leaseRelease(opts.home, { resource, session: holder });
+  }
+}
+
+function installLocked(repo, { withHeartbeat = false, push = false, base = 'main', remote = 'origin', home, factory = factoryDir() } = {}) {
   const wt = ensureWorktree(repo, { name: 'install', base, remote, home });
   if (wt.branch !== INSTALL_BRANCH) throw codedError('NOT_INSTALL_BRANCH', `unexpected branch ${wt.branch}`);
   const written = [];
@@ -117,21 +142,24 @@ export function install(repoArg, { withHeartbeat = false, push = false, base = '
 
 // ---------- CLI ----------
 
-const USAGE = `usage: install.mjs <repo> [--with-heartbeat] [--push] [--base main] [--remote origin] [--home H]
+// A function, not a constant: start-effort.mjs imports this module (and it imports start-effort), so nothing here
+// may call factoryDir() while the modules load.
+const usage = () => `usage: install.mjs <repo> [--with-heartbeat] [--push] [--base main] [--remote origin] [--home H] [--holder S]
   Writes .claude/skills/orchestrate/SKILL.md (and, with --with-heartbeat, merges the heartbeat hook into
   .claude/settings.json) on branch factory/install in its own worktree, commits only those paths, and with
   --push pushes factory/install. The main checkout is untouched. Patrick merges factory/install himself.
-  Factory location recorded in the skill: FACTORY_DIR if set, else ${factoryDir()}.`;
+  Factory location recorded in the skill: FACTORY_DIR if set, else ${factoryDir()}.
+  Holds the exclusive lease factory-install:<repo> for the run (holder --holder, FACTORY_SESSION, else install-<pid>).`;
 
-function main(argv) {
+async function main(argv) {
   const pos = argv.filter((a) => !a.startsWith('--'));
   const val = (k) => { const i = argv.indexOf(`--${k}`); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : undefined; };
-  const values = new Set(['base', 'remote', 'home'].map(val).filter(Boolean));
+  const values = new Set(['base', 'remote', 'home', 'holder'].map(val).filter(Boolean));
   const repo = pos.find((p) => !values.has(p));
-  if (!repo) { console.error(USAGE); return argv.length ? 2 : 0; }
-  const r = install(repo, {
+  if (!repo) { console.error(usage()); return argv.length ? 2 : 0; }
+  const r = await install(repo, {
     withHeartbeat: argv.includes('--with-heartbeat'), push: argv.includes('--push'),
-    base: val('base') || 'main', remote: val('remote') || 'origin', home: val('home'),
+    base: val('base') || 'main', remote: val('remote') || 'origin', home: val('home'), holder: val('holder'),
   });
   console.log(`repo:      ${r.repo} (main checkout untouched)`);
   console.log(`worktree:  ${r.worktree} (${r.branch})`);
@@ -149,10 +177,8 @@ function main(argv) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  try {
-    process.exitCode = main(process.argv.slice(2));
-  } catch (err) {
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => {
     console.error(`install: ${err.code ? `${err.code}: ` : ''}${err.message}`);
     process.exitCode = 1;
-  }
+  });
 }
