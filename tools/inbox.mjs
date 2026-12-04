@@ -3,7 +3,8 @@
 //
 // Downward (parent -> child): the parent appends entries to <effort>\inbox\<child>.jsonl. Only the parent named in
 // <effort>\sessions\<child>.parent may append (--from must match it). Entries: ANSWER <need id>, GRANT <lease>,
-// REVOKE <lease>, REBASE, PAUSE, RESUME, ABORT, each { seq, at, from, kind, ref?, text? }. The child reads the
+// REVOKE <lease>, REBASE, PAUSE, RESUME, ABORT, and MERGE <branch> (a hand-off to the integrator: a trigger for a
+// merge it already holds, never a grant), each { seq, at, from, kind, ref?, text? }. The child reads the
 // entries after its ack at every step boundary and acks the last one it acted on; the ack lives in
 // <effort>\inbox\<child>.ack.json, written only by the child. The inbox outlives the child: a stopped and resumed
 // child reads what it hadn't acked (messages queued for a stopped session are lost; this file isn't).
@@ -24,9 +25,9 @@ import { withLock } from './lib/lock.mjs';
 import { readSnapshot, formatSnapshot } from './status.mjs';
 import { parseAgents } from './leases.mjs';
 
-export const KINDS = Object.freeze(['ANSWER', 'GRANT', 'REVOKE', 'REBASE', 'PAUSE', 'RESUME', 'ABORT']);
+export const KINDS = Object.freeze(['ANSWER', 'GRANT', 'REVOKE', 'REBASE', 'PAUSE', 'RESUME', 'ABORT', 'MERGE']);
 export const URGENT = Object.freeze(['PAUSE', 'ABORT', 'REVOKE']);
-const NEEDS_REF = new Set(['ANSWER', 'GRANT', 'REVOKE']);
+const NEEDS_REF = new Set(['ANSWER', 'GRANT', 'REVOKE', 'MERGE']);
 const FIELDS = new Set(['seq', 'at', 'from', 'kind', 'ref', 'text']);
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const TEXT_MAX = 2000;
@@ -155,7 +156,7 @@ export async function append(effortDir, child, { from, kind, ref, text, agents =
   if (ref != null && ref !== true) entry.ref = String(ref);
   if (text != null && text !== true) entry.text = String(text);
   if (!KINDS.includes(entry.kind)) throw codedError('BAD_ENTRY', `kind must be one of ${KINDS.join(', ')}`);
-  if (NEEDS_REF.has(entry.kind) && !entry.ref) throw codedError('BAD_ENTRY', `${entry.kind} needs --ref (${entry.kind === 'ANSWER' ? 'the need id' : 'the lease'})`);
+  if (NEEDS_REF.has(entry.kind) && !entry.ref) throw codedError('BAD_ENTRY', `${entry.kind} needs --ref (${entry.kind === 'ANSWER' ? 'the need id' : entry.kind === 'MERGE' ? 'the branch' : 'the lease'})`);
   if ((entry.text || '').length > TEXT_MAX || /[\r\n]/.test(entry.ref || '')) throw codedError('BAD_ENTRY', `text over ${TEXT_MAX} characters or a multi-line ref`);
   const why = widening(entry);
   return withLock(seenLock(effortDir, parent), async () => {
@@ -299,7 +300,7 @@ function parseArgs(argv) {
 
 const USAGE = `usage (effort dir: --effort-dir D, default env FACTORY_EFFORT_DIR, else the parent of FACTORY_STATUS_DIR):
  parent, downward:
-  inbox.mjs append <child> --from <you> --kind ANSWER|GRANT|REVOKE|REBASE|PAUSE|RESUME|ABORT [--ref R] [--text "..."]
+  inbox.mjs append <child> --from <you> --kind ANSWER|GRANT|REVOKE|REBASE|PAUSE|RESUME|ABORT|MERGE [--ref R] [--text "..."]
                    [--agents-file F]      prints RING <child>: INBOX <seq> / SEND NOW ... / no doorbell: why
   inbox.mjs due --by <you> [--agents-file F] [--resend]   children with unread entries that need a doorbell now
  parent, upward:
