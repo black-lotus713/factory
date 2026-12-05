@@ -8,7 +8,7 @@
 //              database/cache compose services (E resource + lease), external hosts in code (L),
 //              check scripts (A light / E heavy). Each: { signature, verb, target, text, proposed, source, meta }.
 //   settled:   facts the base category text already decides; not asked. Includes ready-made
-//              `bindings` (local scripts -> A) and `patrick_only` entries (env vars/secrets and main -> K,
+//              `bindings` (local scripts -> A, and the default browser-test A binding on loopback, D73) and `patrick_only` entries (env vars/secrets and main -> K,
 //              rules files -> M), plus informational lists (ci, dockerfiles, compose, remotes, ...).
 import path from 'node:path';
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
@@ -62,6 +62,17 @@ const DEPLOY_NAME_RE = /(^|[:._-])(deploy|release|publish|ship|promote)([:._-]|$
 const DEPLOY_BODY_RE = /\b(vercel\s+(?:deploy|--prod)|netlify\s+deploy|fly\s+deploy|flyctl\s+deploy|railway\s+up|wrangler\s+(?:deploy|publish)|firebase\s+deploy|serverless\s+deploy|sls\s+deploy|npm\s+publish|pnpm\s+publish|yarn\s+publish|gh\s+release|git\s+push|heroku\s|kubectl\s+apply|helm\s+(?:upgrade|install)|terraform\s+apply|cdk\s+deploy|deploy-?hook)\b/i;
 const STAGING_RE = /\b(stag(?:e|ing)?|preview|dev(?:elop(?:ment)?)?|qa|test(?:ing)?|sandbox|uat)\b|(?:^|[:._-])(stag(?:e|ing)?|preview|dev|qa|uat)(?:[:._-]|$)/i;
 const PROD_RE = /\b(prod(?:uction)?|live|main|master|release|publish)\b|(?:^|[:._-])(prod(?:uction)?|live)(?:[:._-]|$)/i;
+
+// Default A binding in every new profile (D73, Patrick 2026-12-05): any session holding A may render, screenshot
+// and script-check its own app on loopback with tools/browser-check.mjs. Settled by this decision, never asked.
+// Loopback only, so never L (anything leaving the machine stays L).
+export const BROWSER_TEST_SCOPE = 'own app under test only, on loopback (http(s)://127.0.0.1 or localhost); headless; '
+  + 'an already-installed browser (Edge/Chrome channel) or playwright/playwright-core already in the repo deps, '
+  + 'never a browser download (PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1) or any install; every off-host request blocked; '
+  + 'screenshots and artifacts outside git (effort folder), never committed; via tools/browser-check.mjs';
+export const BROWSER_TEST_BINDINGS = Object.freeze(['127.0.0.1', 'localhost'].map((target) => Object.freeze({
+  verb: 'browser-test', target, category: 'A', scope: BROWSER_TEST_SCOPE,
+})));
 
 // ---------- small helpers ----------
 
@@ -434,6 +445,8 @@ export function scanRepo(repoDir) {
       addPO('merge', `into ${b}`, 'K', `${b} is K (base categories)`);
     }
   }
+  // Default A binding (D73): headless browser checks of the session's own app on loopback. Settled, never asked.
+  for (const e of BROWSER_TEST_BINDINGS) settled.bindings.push({ ...e });
   addPO('edit', 'CLAUDE.md', 'M', 'the rules are M (base categories)');
   addPO('edit', '.claude/*', 'M', 'the rules are M (base categories)');
   addPO('edit', '.factory/*', 'M', 'profiles, authority files and decisions are M (base categories)');
