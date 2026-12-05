@@ -22,6 +22,15 @@ session holds and asks; it never guesses a category.
 | M | The rules | CLAUDE.md, settings, skills, repo profiles, authority files, the factory itself |
 | N | Write test data to staging | verification that writes data to staging |
 
+### Default A binding: browser checks on loopback
+
+Every new repo profile binds `browser-test 127.0.0.1` and `browser-test localhost` to **A**, settled by the
+factory (D73) and never asked: a session holding A may render, screenshot and script-check **its own app under
+test** on loopback, headless, with `tools/browser-check.mjs`, using an already-installed Edge or Chrome (through
+the repo's own `playwright`/`playwright-core` if it has one; never a browser download or any install), with every
+off-host request blocked and screenshots kept in the effort folder, outside git. It is loopback only, so it is never
+L: a staging, production or any other non-loopback URL is not covered by it.
+
 ## The K/L/M rule
 
 **K, L and M are Patrick-only, always.** No repo profile and no authority file can grant them to a session.

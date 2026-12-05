@@ -34,7 +34,11 @@ node C:\factory\tools\adopt.mjs scan <repo>
 
 It prints JSON: `questions` (each with `signature`, `text`, `proposed` {category, scope, kind?, slots?} and
 `source`) and `settled` (what the base text settles on its own: env vars and secrets → K, main → K, the rules →
-M; these go straight to `patrick_only` and are not asked).
+M; these go straight to `patrick_only` and are not asked). Also settled, straight to `bindings`: local scripts
+→ A, and the default A binding `browser-test 127.0.0.1` / `browser-test localhost` (headless checks of the
+session's own app on loopback with `tools\browser-check.mjs`, off-host blocked, nothing downloaded, screenshots
+outside git; D73). Never put the browser-test binding in the question batch: it is settled by Patrick's decision.
+List it with the settled items; if he wants it narrowed or removed for a repo, record that as his explicit answer.
 
 Questions marked `"decided": true` already have an answer in `<repo>\.factory\decisions.jsonl`: don't ask them.
 `apply` takes those from the file, and Patrick is never asked the same signature twice. (`node

@@ -33,7 +33,7 @@ repo; it is not part of any product. Windows 10 first, Node 24, no dependencies,
 | `briefs/` | launch-brief templates: `core.md` plus one per role |
 | `skills/` | `tune-categories`, and orchestrated-mode `write-spec`, `decompose`, `write-plan`, `worker-session` |
 | `templates/orchestrate/SKILL.md` | the launcher skill `install.mjs` renders into a repo's `.claude/skills/orchestrate/` |
-| `tools/` | `status`, `heartbeat`, `inbox`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install`, `check-gate`, `usage-limit`, `agents` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
+| `tools/` | `status`, `heartbeat`, `inbox`, `leases`, `decisions`, `profile`, `scan`, `adopt`, `growth`, `factory-commit`, `start-effort`, `install`, `check-gate`, `usage-limit`, `agents`, `browser-check` (.mjs), `watchdog.ps1`, `dry-run.mjs` |
 | `schemas/` | JSON Schemas for status, profile, authority, decision, lease |
 
 Run-time state lives outside git under `FACTORY_HOME` (env var, default `C:\factory-home`): the machine-wide lease
@@ -54,6 +54,12 @@ worktree `factory-wt\` (branch `factory/<effort>`): the `.factory` in force duri
    from the gate; `--base <branch>` if there is none yet) in `%FACTORY_HOME%\efforts\<repo>\adopt\factory-wt` and
    pushed. The repo's main checkout is untouched. The integrator may merge `factory/adopt` into the gate;
    Patrick's main merge takes it to main.
+5. Every new profile carries, settled and never asked, the default A binding `browser-test 127.0.0.1` /
+   `localhost` (D73): sessions holding A check their own app visually on loopback with
+   `node C:\factory\tools\browser-check.mjs http://127.0.0.1:<port>/ --repo <worktree> --out <effort dir>\artifacts\<session>`
+   (installed Edge/Chrome, through the repo's own Playwright if it has one; nothing downloaded; off-host blocked;
+   screenshots outside git). A repo adopted before D73 gets it by re-running `adopt.mjs apply <repo>` (it adds the
+   newly settled entries as the next profile version, asking nothing) or through a growth answer from Patrick.
 
 ## Install the heartbeat hooks (once per machine; recommended)
 

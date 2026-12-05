@@ -238,6 +238,17 @@ push the own branch, routine forge writes, a gate merge when green, cleanup from
 profile binds what is specific to the repo: its resources, deploys, external hosts, check commands, and its K, L
 and M targets. (Patrick confirmed this reading, Section 16a.)
 
+**Default binding: browser checks on loopback (D73).** Every new profile also gets, settled and never asked,
+`browser-test 127.0.0.1` and `browser-test localhost` → A: a session holding A may render, screenshot and
+script-check its own app on loopback with `tools/browser-check.mjs` (headless; an installed Edge/Chrome by channel
+through the repo's own `playwright`/`playwright-core`, else the binary for a screenshot and the rendered DOM; never
+a download or install; every off-host request blocked by a dead local proxy with only loopback bypassed, plus a
+NOTFOUND host resolver and, under Playwright, a route handler aborting non-loopback hosts; screenshots in
+`<effort dir>\artifacts\<session>\`, refused inside a git worktree unless gitignored). Visual work is checked
+visually, without a per-effort grant. It is loopback only, so never L. An existing profile gets it through a normal
+growth answer from Patrick, or by re-running `adopt.mjs apply`, which adds newly settled entries (they only fill
+gaps, never override a recorded decision) and so writes the next profile version without asking anything.
+
 A repo is adopted with `node C:\factory\tools\adopt.mjs <repo>`, which runs the `tune-categories` skill
 (Section 5.6).
 
@@ -278,7 +289,8 @@ The first step whenever the factory is applied to a repo, and again when a growt
 1. Scan the repo (`adopt.mjs scan`): package scripts, CI, Dockerfiles and compose files, deploy configs, env var
    **names** (never values), test setup, git remotes, external hosts in code.
 2. Draft bindings, resources, patrick_only and checks. What the base text settles (env vars and secrets → K,
-   main → K, the rules → M) is not asked.
+   main → K, the rules → M; local scripts → A; the default `browser-test` loopback binding → A, D73) is not
+   asked.
 3. Ask Patrick everything that isn't settled, as one batch, until every item has a clear answer. Follow-ups are
    allowed; guessing is not.
 4. Record every answer in the decisions file, write `profile-vN.yaml`, and show Patrick a diff (`adopt.mjs apply`).
@@ -952,6 +964,10 @@ When an effort closes, its folder is archived outside git and only a summary is 
 - **Liveness by pid (D71):** `agents.mjs check` counts a listed busy/idle session whose `pid` no longer runs as
   gone. Whether a held idle session that "lost its process" still lists a pid, or drops out of the listing, is not
   yet known; both read as gone.
+- **Browser checks (D73):** the binary fallback (no Playwright in the repo) takes a screenshot and reads the
+  rendered DOM only; script checks need the repo's own Playwright. The off-host block is the browser's proxy and
+  resolver flags (plus the route handler under Playwright), not an OS firewall: the page can't reach off-host
+  through the browser, but the app under test's own server process is not constrained by it.
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.
 - **Usage-limit stall with a listed orchestrator (D66):** a no-message hold whose orchestrator stays listed idle is
@@ -972,6 +988,7 @@ When an effort closes, its folder is archived outside git and only a summary is 
 | Purpose | Command |
 |---|---|
 | Adopt a repo | `node C:\factory\tools\adopt.mjs <repo>`, then the `tune-categories` skill |
+| Browser check (A, loopback) | `node C:\factory\tools\browser-check.mjs http://127.0.0.1:<port>/ --repo <worktree> --out <effort dir>\artifacts\<session> [--expect-text T] [--script F]` |
 | Heartbeat hooks, user level (recommended) | `node C:\factory\tools\install.mjs --user-heartbeat` (merges into `~/.claude/settings.json`, backup first; `--remove` undoes) |
 | Install the launcher | `node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push` (branch `factory/install`; Patrick merges it) |
 | Start an effort | `/orchestrate <effort>` in the repo, or `node C:\factory\tools\start-effort.mjs <repo> --effort <e> --grants-file <f> --readme <f> --print`, then the same with `--approve` on Patrick's go |
