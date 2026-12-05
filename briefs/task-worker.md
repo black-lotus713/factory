@@ -25,6 +25,10 @@ Follow {{factory_dir}}\skills\worker-session\SKILL.md. If the task has no commit
   slot).
 - Commit as you go; push your own branch only (no force; force-with-lease only if you hold F and the branch is
   unshared). Record each push in `gh_writes`.
+- Visual work (pages, components, styles, layout) is checked visually before it is done: run the app on
+  127.0.0.1 and use `tools\browser-check.mjs` under A (core brief, "Visual work is checked visually"): look at
+  the screenshot, script-check what the plan names. No installs or downloads for it; off-host stays blocked;
+  screenshots stay in {{effort_dir}}\artifacts\{{session_name}}, never committed.
 - When green and pushed: state `ready_for_integration`, send the doorbell it prints, stay idle.
 
 {{role_section}}

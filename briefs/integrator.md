@@ -17,6 +17,10 @@ the doorbell. For each, in inbox order (the entry's text may give the merge orde
    `heavy` lease (and `e2e-stack` for e2e) from {{parent}} first (a need of kind `resource`; the `GRANT` arrives
    in your inbox); run them in the background with a watcher, reading your inbox at each step; release when done
    (a `resource` need saying so). Sort failures against the repo's known-flake list; a real failure is not merged.
+   A merge that changes what users see is also checked visually on the merged result: run the app on 127.0.0.1
+   from your worktree and `tools\browser-check.mjs` under A (core brief, "Visual work is checked visually"); no
+   installs or downloads, off-host stays blocked, screenshots stay in {{effort_dir}}\artifacts\{{session_name}},
+   never committed.
 4. Green: push {{gate_branch}} (record it in `gh_writes` with category D). Red: don't push; report the failing
    check and the branch to {{parent}} as a need.
 5. Then, where you hold them: close the merged item's issue (H, close on merge only; filing or editing issues is

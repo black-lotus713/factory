@@ -43,6 +43,17 @@ Your launch prompt names the approved authority file {{authority_file}} and the 
   The generic actions the base text names for the categories you hold (commit in your worktree, push your own
   branch without force, routine forge writes, a gate merge when green, cleanup from your list, closing an issue on
   merge) need no lookup.
+- **Visual work is checked visually (D73).** Holding A, you may render, screenshot and script-check your own app
+  on loopback (the profile's default binding `browser-test 127.0.0.1` / `localhost`), only with
+  ```
+  node {{factory_dir}}\tools\browser-check.mjs http://127.0.0.1:<port>/<path> --repo {{worktree}} --out {{effort_dir}}\artifacts\{{session_name}} [--expect-text "<text>"] [--script <checks.mjs>]
+  ```
+  It refuses any URL that isn't 127.0.0.1, localhost or [::1], blocks every off-host request, and uses an
+  already-installed Edge/Chrome (through the repo's own `playwright`/`playwright-core` if it has one, else the
+  binary for a screenshot). Never install a browser, Playwright or anything else for it, and never download one
+  (no `npx playwright install`); if a check needs something missing, that is a need, not a workaround. Never
+  loosen the off-host block. Screenshots stay in the effort folder: never in the repo, never committed. Look at
+  the screenshot (read the PNG) before calling visual work done. A staging or production URL is not this binding.
 
 ## Trust
 
