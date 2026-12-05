@@ -248,6 +248,13 @@ NOTFOUND host resolver and, under Playwright, a route handler aborting non-loopb
 visually, without a per-effort grant. It is loopback only, so never L. An existing profile gets it through a normal
 growth answer from Patrick, or by re-running `adopt.mjs apply`, which adds newly settled entries (they only fill
 gaps, never override a recorded decision) and so writes the next profile version without asking anything.
+The entries adopt adds cite Patrick's decision (`decision: "D73 (Patrick 2026-12-05)"`): it is the recorded
+answer, so no per-repo decisions line is written; a repo opts out only through a growth answer from Patrick (a deny
+for the signature, which wins over the settled entry). `--script` files and the repo's own Playwright tests run
+under A as ordinary local work. The off-host block covers the browser only: the app server the session starts
+stays under the L rules (no off-host calls without a binding or Patrick). Sessions check their own app's port
+only (the server they started); each screenshot gets a `<name>.png.json` sidecar with the URL, host and port, and
+the printed summary names them. Artifacts are cleaned up with effort archiving (D74).
 
 A repo is adopted with `node C:\factory\tools\adopt.mjs <repo>`, which runs the `tune-categories` skill
 (Section 5.6).
@@ -967,7 +974,9 @@ When an effort closes, its folder is archived outside git and only a summary is 
 - **Browser checks (D73):** the binary fallback (no Playwright in the repo) takes a screenshot and reads the
   rendered DOM only; script checks need the repo's own Playwright. The off-host block is the browser's proxy and
   resolver flags (plus the route handler under Playwright), not an OS firewall: the page can't reach off-host
-  through the browser, but the app under test's own server process is not constrained by it.
+  through the browser, but the app under test's own server process is not constrained by it; that server stays
+  under the L rules (D74: briefs say so). "Own app's port only" is a brief rule, recorded in each screenshot's
+  sidecar (host, port), not enforced: the tool can't tell which loopback port the session started.
 - **Phone notifications:** a background session's push produced no visible notification with Remote Control off
   (T11). Re-test with `--remote-control` before relying on it.
 - **Usage-limit stall with a listed orchestrator (D66):** a no-message hold whose orchestrator stays listed idle is

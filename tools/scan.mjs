@@ -65,13 +65,16 @@ const PROD_RE = /\b(prod(?:uction)?|live|main|master|release|publish)\b|(?:^|[:.
 
 // Default A binding in every new profile (D73, Patrick 2026-12-05): any session holding A may render, screenshot
 // and script-check its own app on loopback with tools/browser-check.mjs. Settled by this decision, never asked.
-// Loopback only, so never L (anything leaving the machine stays L).
+// Loopback only, so never L (anything leaving the machine stays L). Each entry cites Patrick's decision
+// (`decision: BROWSER_TEST_DECISION`, D74): his 2026-12-05 answer is the recorded answer, no per-repo decisions line.
+// Per-repo opt-out only through a growth answer from Patrick (a deny for the signature, which then wins).
 export const BROWSER_TEST_SCOPE = 'own app under test only, on loopback (http(s)://127.0.0.1 or localhost); headless; '
   + 'an already-installed browser (Edge/Chrome channel) or playwright/playwright-core already in the repo deps, '
   + 'never a browser download (PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1) or any install; every off-host request blocked; '
   + 'screenshots and artifacts outside git (effort folder), never committed; via tools/browser-check.mjs';
+export const BROWSER_TEST_DECISION = 'D73 (Patrick 2026-12-05)';
 export const BROWSER_TEST_BINDINGS = Object.freeze(['127.0.0.1', 'localhost'].map((target) => Object.freeze({
-  verb: 'browser-test', target, category: 'A', scope: BROWSER_TEST_SCOPE,
+  verb: 'browser-test', target, category: 'A', scope: BROWSER_TEST_SCOPE, decision: BROWSER_TEST_DECISION,
 })));
 
 // ---------- small helpers ----------

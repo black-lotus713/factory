@@ -19,11 +19,13 @@
 //   connection, IP literals included), plus `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE
 //   localhost` (no DNS for other names) and WebRTC limited to proxied UDP (none). A fresh temporary profile, no
 //   background networking; the profile folder is removed afterwards.
-// Never installs or downloads anything. Prints the screenshot path and a PASS/FAIL summary.
+// Never installs or downloads anything. Prints the screenshot path, the host and port checked, and a PASS/FAIL
+// summary. Each screenshot gets a JSON sidecar next to it (<name>.png.json: url, host, port, time, mode, checks,
+// pass; D74), so every artifact records which app (port) it shows. Artifacts are cleaned up with effort archiving.
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -219,11 +221,13 @@ export async function browserCheck(opts = {}) {
       + 'never install it for this: ask your parent, or use --expect-text with the binary fallback');
   }
   mkdirSync(outDir, { recursive: true });
-  const port = await deadPort();
-  const block = describeBlock(port);
+  const proxyPort = await deadPort();
+  const block = describeBlock(proxyPort);
   log.push(block);
   const profileDir = mkdtempSync(path.join(os.tmpdir(), 'factory-bc-profile-'));
-  const result = { url, mode: null, browser, screenshot: null, checks, log, blocked: [], console_errors: [], page_errors: [] };
+  const host = u.hostname;
+  const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+  const result = { url, host, port, mode: null, browser, screenshot: null, sidecar: null, checks, log, blocked: [], console_errors: [], page_errors: [] };
   try {
     if (pw) {
       result.mode = `playwright (${pw.name} from the repo, channel ${browser.kind})`;
@@ -231,7 +235,7 @@ export async function browserCheck(opts = {}) {
       const mod = await import(pathToFileURL(pw.entry).href);
       const chromium = mod.chromium || mod.default?.chromium;
       if (!chromium) throw codedError('BAD_PLAYWRIGHT', `${pw.entry} exports no chromium`);
-      const b = await chromium.launch({ channel: browser.kind, headless: true, args: blockArgs(port), timeout: timeoutMs });
+      const b = await chromium.launch({ channel: browser.kind, headless: true, args: blockArgs(proxyPort), timeout: timeoutMs });
       try {
         const ctx = await b.newContext({ viewport: { width, height }, serviceWorkers: 'block' });
         await ctx.route('**/*', (route) => {
@@ -277,7 +281,7 @@ export async function browserCheck(opts = {}) {
       const pre = await preflight(url, Math.min(timeoutMs, 10000));
       add('load', pre.status !== null && pre.status < 400, pre.status !== null ? `HTTP ${pre.status}` : `no response: ${pre.error}`);
       const common = ['--headless=new', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${profileDir}`,
-        `--window-size=${width},${height}`, '--virtual-time-budget=5000', ...blockArgs(port)];
+        `--window-size=${width},${height}`, '--virtual-time-budget=5000', ...blockArgs(proxyPort)];
       const shot = await runBrowser(browser.path, [...common, `--screenshot=${screenshot}`, url], timeoutMs);
       const shotOk = existsSync(screenshot) && statSync(screenshot).size > 0;
       add('screenshot', shotOk, shotOk ? undefined : `browser exit ${shot.code}${shot.error ? `: ${shot.error.message}` : ''}`);
@@ -292,6 +296,17 @@ export async function browserCheck(opts = {}) {
     removeDir(profileDir);
   }
   result.pass = checks.length > 0 && checks.every((c) => c.ok);
+  if (result.screenshot) {
+    // Sidecar next to the PNG: which app (host and port) the screenshot shows, and what was checked (D74).
+    const sidecar = `${result.screenshot}.json`;
+    writeFileSync(sidecar, `${JSON.stringify({
+      url, host, port, taken_at: new Date().toISOString(), screenshot: path.basename(result.screenshot),
+      mode: result.mode, session: opts.session || process.env.FACTORY_SESSION || null,
+      checks, pass: result.pass, blocked: result.blocked.length,
+    }, null, 2)}
+`);
+    result.sidecar = sidecar;
+  }
   return result;
 }
 
@@ -307,7 +322,9 @@ const USAGE = `usage: browser-check.mjs <url> [--repo <worktree>] [--out <dir>] 
           an array of { name, ok, detail }, a boolean, or throws) needs Playwright.
   --out: default <effort dir>\\artifacts\\<session> (--effort-dir/--session, else FACTORY_EFFORT_DIR or the parent of
           FACTORY_STATUS_DIR, and FACTORY_SESSION), else a temp folder. Refused inside a git worktree unless gitignored.
-  Every off-host request is blocked. Nothing is ever installed or downloaded. Exit 0 pass, 1 fail, 2 refused.`;
+  Check your own app's port only (the server your session started). Each screenshot gets <name>.png.json beside it
+  (url, host, port, time, checks). Every off-host request from the browser is blocked (the app's own server is not
+  constrained by this: the L rules govern it). Nothing is ever installed or downloaded. Exit 0 pass, 1 fail, 2 refused.`;
 
 function parseArgs(argv) {
   const pos = [];
@@ -336,10 +353,11 @@ async function main(argv) {
     const { dom, ...rest } = res;
     console.log(JSON.stringify(rest, null, 2));
   } else {
-    console.log(`url: ${res.url}`);
+    console.log(`url: ${res.url} (host ${res.host}, port ${res.port})`);
     console.log(`mode: ${res.mode} (${res.browser.path})`);
     for (const l of res.log) console.log(l);
-    console.log(`screenshot: ${res.screenshot ?? '(none)'}`);
+    console.log(`screenshot: ${res.screenshot ?? '(none)'}${res.screenshot ? ` (port ${res.port})` : ''}`);
+    if (res.sidecar) console.log(`sidecar: ${res.sidecar}`);
     for (const c of res.checks) console.log(`  ${c.ok ? 'ok  ' : 'FAIL'} ${c.name}${c.detail ? `: ${c.detail}` : ''}`);
     if (res.blocked.length) console.log(`blocked off-host requests (${res.blocked.length}): ${res.blocked.slice(0, 10).join(', ')}`);
     if (res.page_errors.length) console.log(`page errors: ${res.page_errors.slice(0, 5).join(' | ')}`);

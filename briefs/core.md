@@ -54,6 +54,11 @@ Your launch prompt names the approved authority file {{authority_file}} and the 
   (no `npx playwright install`); if a check needs something missing, that is a need, not a workaround. Never
   loosen the off-host block. Screenshots stay in the effort folder: never in the repo, never committed. Look at
   the screenshot (read the PNG) before calling visual work done. A staging or production URL is not this binding.
+  Your own app's port only: the server your session started, never another session's or another app's port;
+  each screenshot gets a `.png.json` sidecar recording the URL's host and port. Your `--script` files and the
+  repo's own Playwright tests run under A as ordinary local work (D74). The off-host block covers the browser
+  only: the app server you start is governed by the existing L rules, so it makes no off-host calls without a
+  binding or Patrick's answer. Artifacts are cleaned up with effort archiving, not by you.
 
 ## Trust
 

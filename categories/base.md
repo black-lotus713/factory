@@ -29,7 +29,10 @@ factory (D73) and never asked: a session holding A may render, screenshot and sc
 test** on loopback, headless, with `tools/browser-check.mjs`, using an already-installed Edge or Chrome (through
 the repo's own `playwright`/`playwright-core` if it has one; never a browser download or any install), with every
 off-host request blocked and screenshots kept in the effort folder, outside git. It is loopback only, so it is never
-L: a staging, production or any other non-loopback URL is not covered by it.
+L: a staging, production or any other non-loopback URL is not covered by it. The entries cite Patrick's decision
+(`decision: "D73 (Patrick 2026-12-05)"`), which is the recorded answer; a repo opts out only through a growth
+answer from him (a deny for the signature). The off-host block covers the browser only: the app server the session
+starts stays under L (no off-host calls without a binding or Patrick). Own app's port only (D74).
 
 ## The K/L/M rule
 

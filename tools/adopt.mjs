@@ -4,8 +4,9 @@
 // 3. Ask everything not settled, as one batch, until each answer is clear (decisions.resolve:
 //    looked up first, so nothing is asked twice). 4. Record every answer, write the next
 //    profile version only if it changed, and return a readable diff.
-// Settled entries (scan.settled: K/M patrick_only, local A scripts, the default browser-test A binding, D73) are
-// never asked; they fill gaps only, so re-running apply on an older profile adds a newly settled entry as a new version.
+// Settled entries (scan.settled: K/M patrick_only, local A scripts, the default browser-test A binding, D73,
+// whose entries cite `decision: "D73 (Patrick 2026-12-05)"`, D74) are never asked; they fill gaps only, so re-running apply on an older profile adds a newly
+// settled entry as a new version.
 // K, L and M answers always go to patrick_only, never to bindings; deny answers go to `denied`.
 // Env values are never written anywhere (the scanner reads env NAMES only).
 // Repo categories: an answer may define one (`new_category`, Patrick only); it is added to the profile's
@@ -302,7 +303,8 @@ function printBatch(repo) {
   console.log(`Settled by the base categories (not asked): ${scan.settled.patrick_only.length} Patrick-only entries`
     + ` (env var names: ${scan.settled.env_var_names.join(', ') || 'none'}), ${scan.settled.scripts.local.length} local A scripts`
     + ` (${scan.settled.scripts.local.join(', ') || 'none'}), and the default A binding browser-test 127.0.0.1 / localhost`
-    + ' (headless checks of the own app on loopback, tools/browser-check.mjs; D73).');
+    + ' (headless checks of the own app on loopback, tools/browser-check.mjs; each entry cites the decision of Patrick'
+    + ' D73 (2026-12-05), no decisions line; opt out per repo only by his growth answer, a deny; D74).');
   if (!pending.length) {
     console.log('\nNothing to ask: every question has a recorded decision.');
     console.log(`Write/refresh the profile with: node tools/adopt.mjs apply "${repo}"`);
