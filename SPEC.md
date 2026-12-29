@@ -28,7 +28,7 @@ First customer: a private app (a new repo, built through the factory after v1 is
 
 ## Repo layout (target)
 ```
-README.md                     what it is, how to adopt a repo, how to start an effort
+README.md                     what it is and how to try it (docs/v1.md: how to adopt a repo and start an effort)
 SPEC.md                       this file
 docs/design.md                design.md made generic
 docs/spike-findings.md        copy of the spike findings (evidence, unchanged)
