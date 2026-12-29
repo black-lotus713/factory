@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+// Decide what happens to a finished item. Pure reading, plain code:
+//   worker  something isn't proven or passed yet
+//   owner   it is consequential, or a repo hasn't opted in to automatic shipping
+//   ship    every rule proven, every gate passed on these exact commits, nothing consequential
+import { changedFiles, cli, globMatch, parseArgs, print, str } from './lib/common.mjs';
+import { baseOf, heads, loadItem, subjectOf } from './item.mjs';
+import { loadSetup } from './setup.mjs';
+import { ownerApproved, records, specApproved, specData, status } from './gates.mjs';
+
+/** Everything consequential about the item: what the spec declared, what the repo lists, what a reviewer added. */
+export function consequential(home, item) {
+  const out = []; const h = heads(item);
+  for (const c of specData(home, item.id).consequential) out.push({ from: 'the spec', name: c.name, why: c.why });
+  for (const r of item.repos) {
+    const { setup } = loadSetup(r.dir);
+    const files = changedFiles(r.dir, baseOf(r, h[r.name]), h[r.name]);
+    for (const c of setup.consequential) {
+      const hit = files.filter((f) => c.paths.some((g) => globMatch(g, f)));
+      if (hit.length) out.push({ from: `${r.name}'s setup`, name: c.name, why: `changes ${hit.slice(0, 3).join(', ')}${hit.length > 3 ? ` and ${hit.length - 3} more` : ''}` });
+    }
+  }
+  // A reviewer can add a human check, never take one away.
+  for (const rec of records(home, item.id)) for (const f of rec.type === 'review' ? rec.flags || [] : []) out.push({ from: `reviewer ${rec.by}`, name: f, why: 'flagged in review' });
+  return out;
+}
+
+export function decide(home, id) {
+  const item = loadItem(home, id);
+  const todo = [];
+  const sp = specApproved(home, id); if (!sp.ok) todo.push(sp.why);
+  for (const g of [...(item.kind === 'bug' ? ['plan'] : []), 'commit', 'proof', ...(item.repos.length > 1 ? ['preview'] : [])]) {
+    const s = status(home, id, g); if (!s.passed) todo.push(s.why);
+  }
+  if (todo.length) return { action: 'worker', subject: null, reasons: todo, consequential: [] };
+  const sub = subjectOf(item); const cons = consequential(home, item);
+  if (ownerApproved(home, id, 'ship', sub)) return { action: 'ship', subject: sub, reasons: ['the owner approved these exact commits'], consequential: cons };
+  const manual = item.repos.filter((r) => loadSetup(r.dir).setup.shipping.mode !== 'auto').map((r) => r.name);
+  const reasons = [...cons.map((c) => `consequential: ${c.name} (${c.from}: ${c.why})`), ...(manual.length ? [`${manual.join(', ')}: the owner approves every merge (shipping.mode is owner)`] : [])];
+  return reasons.length ? { action: 'owner', subject: sub, reasons, consequential: cons } : { action: 'ship', subject: sub, reasons: ['every rule is proven and nothing is consequential'], consequential: [] };
+}
+
+cli(import.meta.url, 'ship', (argv) => {
+  const { pos: [id], flags } = parseArgs(argv);
+  if (!id) { console.error('usage: ship.mjs <item> [--home H]   prints what happens to it next: worker, owner, or ship'); return 2; }
+  print(decide(str(flags.home), id)); return 0;
+});
