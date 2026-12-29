@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Install the factory's thin launcher into a product repo (Patrick, 2026-12-03; D37).
+// Install the factory's thin launcher into a product repo (the owner, 2026-12-03; D37).
 //
 //   node C:\factory\tools\install.mjs <repo> [--with-heartbeat] [--push] [--base main] [--remote origin] [--home H]
 //
@@ -22,7 +22,7 @@
 // These files are the repo's rules (category M). They are committed only on branch factory/install, in its own
 // worktree <FACTORY_HOME>\efforts\<repo>\install\factory-wt (created from the base, default main, no upstream),
 // through tools/factory-commit.mjs's install mode (allowlist: exactly those two paths; nothing in .factory/).
-// --push pushes factory/install by explicit refspec. Patrick merges factory/install himself; the integrator never
+// --push pushes factory/install by explicit refspec. The owner merges factory/install themselves; the integrator never
 // does. Idempotent: no change => nothing committed; a newer factory version updates the files and prints the diff.
 // Serialised (D46): the whole run holds the exclusive lease factory-install:<repo> (tools/leases.mjs, FACTORY_HOME),
 // recorded with this process's pid; busy => LEASE_BUSY, nothing written. Released at the end, also on failure.
@@ -222,6 +222,27 @@ export function installUserHeartbeat({ file = userSettingsPath(), factory = fact
   return { file: target, changed: true, backup, commands };
 }
 
+// ---------- the guard hook (D80) ----------
+
+const GUARD_CMD_RE = /tools[\\/]+guard\.mjs/i;
+/** Merge the guard (PreToolUse, every tool) into the user-level settings. Same care as the heartbeat hooks. */
+export function installUserGuard({ file = userSettingsPath(), factory = factoryDir(), home } = {}) {
+  const target = path.resolve(file);
+  const text = existsSync(target) ? readFileSync(target, 'utf8').replace(/^\uFEFF/, '') : null;
+  let s;
+  try { s = text && text.trim() ? JSON.parse(text) : {}; } catch (err) { throw codedError('BAD_SETTINGS', `${target}: not valid JSON (${err.message}); nothing written`); }
+  if (!s || typeof s !== 'object' || Array.isArray(s) || (s.hooks !== undefined && (typeof s.hooks !== 'object' || Array.isArray(s.hooks))) || (s.hooks?.PreToolUse !== undefined && !Array.isArray(s.hooks.PreToolUse))) throw codedError('BAD_SETTINGS', `${target}: unexpected shape; nothing written`);
+  const command = `node "${posix(path.join(factory, 'tools', 'guard.mjs'))}"${home ? ` --home "${posix(path.resolve(home))}"` : ''}`;
+  const before = JSON.stringify(s);
+  s.hooks ??= {};
+  const others = (s.hooks.PreToolUse || []).map((g) => (Array.isArray(g?.hooks) ? { ...g, hooks: g.hooks.filter((h) => !GUARD_CMD_RE.test(h?.command || '')) } : g)).filter((g) => !Array.isArray(g?.hooks) || g.hooks.length);
+  s.hooks.PreToolUse = [...others, { matcher: '*', hooks: [{ type: 'command', command }] }];
+  if (JSON.stringify(s) === before) return { file: target, changed: false, command };
+  if (text !== null && !existsSync(`${target}.factory-backup`)) copyFileSync(target, `${target}.factory-backup`);
+  atomicWrite(target, `${JSON.stringify(s, null, 2)}\n`);
+  return { file: target, changed: true, command };
+}
+
 // ---------- CLI ----------
 
 // A function, not a constant: start-effort.mjs imports this module (and it imports start-effort), so nothing here
@@ -229,9 +250,11 @@ export function installUserHeartbeat({ file = userSettingsPath(), factory = fact
 const usage = () => `usage: install.mjs <repo> [--with-heartbeat] [--push] [--base main] [--remote origin] [--home H] [--holder S]
   Writes .claude/skills/orchestrate/SKILL.md (and, with --with-heartbeat, merges the heartbeat hooks, PostToolUse
   and the UserPromptSubmit turn-start marker, into .claude/settings.json) on branch factory/install in its own worktree, commits only those paths, and with
-  --push pushes factory/install. The main checkout is untouched. Patrick merges factory/install himself.
+  --push pushes factory/install. The main checkout is untouched. The owner merges factory/install themselves.
   Factory location recorded in the skill: FACTORY_DIR if set, else ${factoryDir()}.
   Holds the exclusive lease factory-install:<repo> for the run (holder --holder, FACTORY_SESSION, else install-<pid>).
+usage: install.mjs --user-guard [--settings F] [--home H]
+  Required before launching item sessions: the guard hook, at user level (tools/guard.mjs).
 usage: install.mjs --user-heartbeat [--remove] [--settings F] [--home H]
   Recommended (D70): merges the heartbeat hooks into the USER-level settings (default FACTORY_USER_SETTINGS, else
   CLAUDE_CONFIG_DIR\\settings.json, else ~/.claude/settings.json), keeping every existing key and hook; the file is
@@ -241,6 +264,13 @@ usage: install.mjs --user-heartbeat [--remove] [--settings F] [--home H]
 async function main(argv) {
   const pos = argv.filter((a) => !a.startsWith('--'));
   const val = (k) => { const i = argv.indexOf(`--${k}`); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : undefined; };
+  if (argv.includes('--user-guard')) {
+    const r = installUserGuard({ file: val('settings') || userSettingsPath(), home: val('home') });
+    console.log(r.changed ? `installed the guard in ${r.file}` : `no change: ${r.file} already has it`);
+    console.log(`  PreToolUse: ${r.command}`);
+    console.log('It holds only sessions the factory launched; your own sessions are never touched.');
+    return 0;
+  }
   if (argv.includes('--user-heartbeat')) {
     const r = installUserHeartbeat({ file: val('settings') || userSettingsPath(), home: val('home'), remove: argv.includes('--remove') });
     const verb = argv.includes('--remove') ? 'removed the factory heartbeat hooks from' : 'merged the heartbeat hooks into';
@@ -272,7 +302,7 @@ async function main(argv) {
   if (r.pushed) console.log(`pushed:    ${r.pushed.refspec} to ${r.pushed.remote}`);
   else if (argv.includes('--push')) console.log('push:      remote already up to date');
   console.log('');
-  console.log(`Patrick merges ${r.branch} himself (the integrator never does); the skill then runs as /orchestrate <effort>.`);
+  console.log(`the owner merges ${r.branch} themselves (the integrator never does); the skill then runs as /orchestrate <effort>.`);
   return 0;
 }
 
