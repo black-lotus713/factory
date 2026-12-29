@@ -36,6 +36,8 @@ Ask in a few rounds, open questions first. What you must come away with:
 - **Previews**, if this repo is ever changed together with others: how it is built, and how another repo picks up a pre-release of it. `publish` and
   `consume` get `FACTORY_PREVIEW_VERSION` and one `FACTORY_PREVIEW_<REPO>` per repo. A local package folder or feed is the
   simplest answer.
+- **Both systems**: if the repo will be worked on by both Windows and Linux machines, every command in the setup (tests, previews, releases)
+  has to run on both. An `npm` script or a small `node` file does. Shell-specific syntax and fixed paths don't.
 - **Rules**: any rule files beyond the usual ones, and files only they may change.
 - **Off limits**: production hosts, tools, or commands no session may run. These become patterns in `guard.deny`.
 

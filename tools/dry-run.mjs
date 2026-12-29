@@ -28,7 +28,7 @@ import {
 import { mergeHeartbeat, SETTINGS_PATH } from './install.mjs';
 
 const FACTORY_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HOME = process.env.FACTORY_HOME || 'C:\\factory-home';
+const HOME = process.env.FACTORY_HOME || DEFAULT_HOME;
 const DRY = path.join(HOME, 'dryrun');
 const REPO_NAME = 'sample-repo';
 const REPO = path.join(DRY, REPO_NAME);

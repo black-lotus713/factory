@@ -144,3 +144,29 @@ test('build slots: never more at once than there are, and a dead holder gives it
     assert.ok(most <= 2, `${most} at once`);
   } finally { w.done(); }
 });
+
+test('the loop: one per machine, survives a bad round, and restarts on new code', async () => {
+  const w = await world();
+  try {
+    const { T, home } = w; const said = []; const say = (l) => said.push(l); const file = path.join(home, 'machine/loop.json');
+    assert.equal(await T.tick.loop(home, { say, every: 0, rounds: 2, stamp: () => 'a', round: async () => { throw new Error('share gone'); } }), 0); assert.equal(said.filter((l) => /share gone/.test(l)).length, 2);
+    let n = 0; const stamp = () => { if (++n === 2) throw new Error('being replaced'); return n > 2 ? 'b' : 'a'; };
+    assert.equal(await T.tick.loop(home, { say, every: 0, rounds: 9, stamp, round: async () => [] }), T.tick.RESTART); assert.equal(n, 3);
+    // Another live loop: stand down. The same pid after a restart is some other program: don't.
+    const { processStartTime } = await importLeases(); const started = processStartTime(process.ppid);
+    writeFileSync(file, JSON.stringify({ pid: process.ppid, started })); assert.equal(await T.tick.loop(home, { say, rounds: 1, round: async () => assert.fail('ran') }), 0); assert.match(said.at(-1), /already running/);
+    writeFileSync(file, JSON.stringify({ pid: process.ppid, started: '2020-01-01T00:00:00.000Z' })); assert.equal(T.tick.otherLoop(home), null); writeFileSync(file, '{cut o'); assert.equal(T.tick.otherLoop(home), null);
+    assert.equal(T.tick.codeStamp(), T.tick.codeStamp());
+    const log = path.join(home, 'machine/tick.log'); T.tick.logTo(log, 'x'.repeat(50), 40); T.tick.logTo(log, 'second', 40); assert.match(readFileSync(log, 'utf8'), /second/); assert.ok(existsSync(`${log}.old`));
+    // The Windows scripts are for PowerShell 5.1, which misreads anything but ASCII.
+    for (const f of ['autostart.ps1', 'run-loop.ps1']) assert.ok(/^[\x00-\x7f]*$/.test(readFileSync(path.join(w.REPO_ROOT, 'tools', f), 'utf8')), f);
+  } finally { w.done(); }
+});
+
+test('the Linux service: quoted paths, the right PATH, and claude sessions survive a restart of the loop', { skip: process.platform !== 'linux' }, async () => {
+  const { unitText } = await import('../tools/autostart.mjs'); const { DEFAULT_HOME } = await import('../tools/lib/fsutil.mjs');
+  assert.ok(path.isAbsolute(DEFAULT_HOME) && !DEFAULT_HOME.includes('C:')); for (const m of ['leases', 'heartbeat', 'usage-limit']) assert.equal((await import(`../tools/${m}.mjs`)).DEFAULT_HOME, DEFAULT_HOME);
+  const t = unitText({ node: '/opt/n/node', factory: '/a b/factory', home: '/h/50% $x', searchPath: '/usr/bin:relative:/opt/n:/usr/bin' });
+  assert.match(t, /^KillMode=process$/m); assert.match(t, /^Environment="PATH=\/opt\/n:\/usr\/bin"$/m); assert.ok(t.includes('"/a b/factory/tools/tick.mjs" "--loop" "--log" "--home" "/h/50%% $$x"'), t);
+});
+const importLeases = () => import('../tools/leases.mjs');

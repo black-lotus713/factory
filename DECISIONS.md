@@ -287,3 +287,6 @@ its synced folder is out of date.
 
 ## D83: The orchestrator steers every machine (Patrick, 2026-12-28)
 Nobody should have to sit at a second machine. An item that arrives there, new or moved, gets its coordinator from that machine's tick. The orchestrator starts helpers, answers questions, and wakes sessions anywhere through `remote.mjs`: mail from the primary, done once, with the result back as news. A machine takes these only from the primary, and only for coordinators and helpers.
+
+## D84: The loop starts by itself, on Windows and Linux (Patrick, 2026-12-28)
+`autostart.mjs` adds a scheduled task on Windows and a systemd user service on Linux. Neither needs admin rights or a stored password. On Windows it runs only once someone signs in, because the sync app, git, and claude use that sign-in. On Linux it can start with the machine. Stopping or restarting the loop never stops claude's sessions (`KillMode=process`). One loop runs per machine, and when the factory's code changes it exits and is started on the new code. Every tool now shares one default home, `C:\factory-home` or `~/factory-home`.

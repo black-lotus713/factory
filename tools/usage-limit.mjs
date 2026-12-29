@@ -23,10 +23,10 @@ import path from 'node:path';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { atomicWriteJson, readJson, sha256, codedError } from './lib/fsutil.mjs';
+import { atomicWriteJson, readJson, sha256, codedError, DEFAULT_HOME } from './lib/fsutil.mjs';
 import { withLock } from './lib/lock.mjs';
 
-export const DEFAULT_HOME = 'C:\\factory-home';
+export { DEFAULT_HOME };
 /** The wake waits this long after resets_at (the reset is not always on the dot). */
 export const WAKE_DELAY_MS = 2 * 60 * 1000;
 /** Fallback: activity older than this counts as stale. */

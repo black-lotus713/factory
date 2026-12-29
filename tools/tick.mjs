@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The factory's heartbeat: one round of everything routine, in plain code and without a model (D81). Every machine
 // runs it in a loop. Each step stands alone, so one failing never stops the rest; a failure becomes news once.
-import { atomicWriteJson, cli, homeDir, isPrimary, parseArgs, path, print, readConfig, readJson, str } from './lib/common.mjs';
+import { appendFileSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { atomicWriteJson, cli, existsSync, factoryDir, homeDir, isPrimary, parseArgs, path, print, readConfig, readFileSync, readJson, str } from './lib/common.mjs';
 import { sha256 } from './lib/fsutil.mjs';
 import { sleep, withLock } from './lib/lock.mjs';
 import { actionsOf, DONE, itemDir, listItems, loadItem, repoOf, sessionsOf } from './item.mjs';
@@ -21,6 +22,7 @@ import { cleanup } from './cleanup.mjs';
 import { writeSwarm } from './swarm.mjs';
 import { perform, startArrived } from './remote.mjs';
 import { launch } from './launch.mjs';
+import { pidAlive, processStartTime } from './leases.mjs';
 
 const QUIET_MIN = 20;
 const short = (s) => sha256(String(s)).slice(0, 12);
@@ -178,12 +180,50 @@ async function advance(home, id, wakeSession) {
   return out.join(', ') || null;
 }
 
-cli(import.meta.url, 'tick', async (argv) => {
-  const { flags } = parseArgs(argv); const home = str(flags.home); const every = Math.max(20, Number(str(flags.every)) || 60);
-  if (flags.help) { console.error('usage: tick.mjs [--loop [--every 60]] [--home H]'); return 2; }
-  for (;;) {
-    try { for (const l of await tick(home)) print(l); } catch (err) { if (!flags.loop) throw err; console.error(`tick: ${err.message}`); }
-    if (!flags.loop) return 0;
-    await sleep(every * 1000);
+// ---------- the loop ----------
+
+export const RESTART = 75; // the factory's code changed: run-loop.ps1 starts the loop again on the new code
+const loopFile = (home) => path.join(homeDir(home), 'machine', 'loop.json');
+
+/** The other loop running here, or null. A pid from before a restart may belong to anything now, so its start time must match too. */
+export function otherLoop(home, { isAlive = pidAlive, startTimeOf = processStartTime } = {}) {
+  let l = null; try { l = readJson(loopFile(home), null); } catch { /* cut off by a power loss */ }
+  if (!l?.pid || l.pid === process.pid || !isAlive(l.pid)) return null;
+  // Unreadable counts as gone: two loops only take turns (tick.lock), while a loop that never starts leaves the machine silent.
+  return l.started && startTimeOf(l.pid) === l.started ? l : null;
+}
+/** Changes when any of the factory's code does, by update or by git pull. */
+export function codeStamp(dir = factoryDir()) {
+  const files = ['tools', 'tools/lib', 'adapters'].flatMap((d) => readdirSync(path.join(dir, d)).filter((f) => f.endsWith('.mjs')).map((f) => path.join(dir, d, f)));
+  return short(files.map((f) => `${f}:${short(readFileSync(f, 'utf8'))}`).join('\n'));
+}
+export function logTo(file, line, max = 5 * 1024 * 1024) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  if (existsSync(file) && statSync(file).size > max) { rmSync(`${file}.old`, { force: true }); renameSync(file, `${file}.old`); }
+  appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
+}
+
+/** Tick until the code changes. Returns the exit code. `rounds` is for tests. */
+export async function loop(home, { every = 60, say = print, round: one = tick, stamp = codeStamp, rounds = Infinity } = {}) {
+  const other = otherLoop(home);
+  if (other) { say(`already running (process ${other.pid})`); return 0; }
+  atomicWriteJson(loopFile(home), { pid: process.pid, started: processStartTime(process.pid) });
+  const code = stamp(); say(`loop started (process ${process.pid})`);
+  for (let n = 0; n < rounds; n++) {
+    try { for (const l of await one(home)) say(l); } catch (err) { say(`tick FAILED: ${err.code || ''} ${err.message}`); }
+    let next = null; try { next = stamp(); } catch { /* an update is being put in place: look again next round */ }
+    if (next && next !== code) { say('the factory was updated: starting again on the new code'); return RESTART; }
+    if (n + 1 < rounds) await sleep(every * 1000);
   }
+  return 0;
+}
+
+cli(import.meta.url, 'tick', async (argv) => {
+  const { flags } = parseArgs(argv); const home = str(flags.home);
+  if (flags.help) { console.error('usage: tick.mjs [--loop [--every 60] [--log]] [--home H]\n  --log writes to <home>/machine/tick.log. autostart.ps1 keeps the loop running on Windows.'); return 2; }
+  if (!flags.loop) { for (const l of await tick(home)) print(l); return 0; }
+  const file = path.join(homeDir(home), 'machine', 'tick.log');
+  const r = await loop(home, { every: Math.max(20, Number(str(flags.every)) || 60), say: flags.log ? (l) => logTo(file, l) : print });
+  if (r === RESTART && !flags.log) print('start the loop again');
+  return r;
 });

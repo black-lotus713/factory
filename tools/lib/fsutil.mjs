@@ -5,7 +5,11 @@ import {
   appendFileSync, mkdirSync, existsSync,
 } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
+
+/** Where the factory keeps its state unless FACTORY_HOME or --home says otherwise. */
+export const DEFAULT_HOME = process.platform === 'win32' ? 'C:\\factory-home' : path.join(os.homedir(), 'factory-home');
 
 const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 

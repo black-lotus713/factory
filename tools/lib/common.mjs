@@ -3,10 +3,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { codedError, readJson, readJsonl, appendLine, atomicWriteJson } from './fsutil.mjs';
+import { codedError, DEFAULT_HOME, readJson, readJsonl, appendLine, atomicWriteJson } from './fsutil.mjs';
 
 export const factoryDir = () => path.resolve(process.env.FACTORY_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
-export const homeDir = (home) => path.resolve(home || process.env.FACTORY_HOME || (process.platform === 'win32' ? 'C:\\factory-home' : path.join(process.env.HOME || '.', 'factory-home')));
+export const homeDir = (home) => path.resolve(home || process.env.FACTORY_HOME || DEFAULT_HOME);
 export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const lf = (t) => String(t).replace(/\r\n/g, '\n');
 export const now = () => new Date().toISOString();

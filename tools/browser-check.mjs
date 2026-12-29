@@ -115,7 +115,7 @@ export function findBrowser({ prefer, env = process.env } = {}) {
     ['chrome', path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe')],
     ['chrome', path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe')],
     ...(local ? [['chrome', path.join(local, 'Google', 'Chrome', 'Application', 'chrome.exe')]] : []),
-    ['msedge', '/usr/bin/microsoft-edge'], ['chrome', '/usr/bin/google-chrome'],
+    ['msedge', '/usr/bin/microsoft-edge'], ['chrome', '/usr/bin/google-chrome'], ['chrome', '/usr/bin/google-chrome-stable'],
     ['msedge', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'],
     ['chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'],
   ];

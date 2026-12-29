@@ -39,7 +39,7 @@ import path from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { codedError, appendLine } from './lib/fsutil.mjs';
+import { codedError, appendLine, DEFAULT_HOME } from './lib/fsutil.mjs';
 import { request as leaseRequest, release as leaseRelease, readLedger } from './leases.mjs';
 import { loadAuthority, hasFactoryCommitRight } from './profile.mjs';
 
@@ -53,7 +53,7 @@ export const INSTALL_BRANCH = 'factory/install';
 export const INSTALL_PATHS = Object.freeze(['.claude/skills/orchestrate/', '.claude/settings.json']);
 export const inInstall = (p) => INSTALL_PATHS.some((a) => (a.endsWith('/') ? p.startsWith(a) : p === a));
 
-export const factoryHome = (home) => home || process.env.FACTORY_HOME || 'C:\\factory-home';
+export const factoryHome = (home) => home || process.env.FACTORY_HOME || DEFAULT_HOME;
 
 /** The factory branch for an effort (or `adopt`). */
 export function factoryBranch(name) {

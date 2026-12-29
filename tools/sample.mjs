@@ -37,8 +37,9 @@ cli(import.meta.url, 'sample', async (argv) => {
   const t = (x) => `node "${path.join(factoryDir(), 'tools', x)}"`; const gitName = spawnSync('git', ['config', '--global', 'user.name'], { encoding: 'utf8' }).stdout.trim();
   print(`${r.already ? 'The sample is already here' : 'Sample ready'}: ${r.root}
 ${gitName ? '' : 'Set a global git user.name and user.email first: sessions commit with it.\n'}
-1. Once per machine:  ${t('install.mjs')} --user-guard      and      ${t('install.mjs')} --user-heartbeat
-2. Keep running in its own window:  ${t('tick.mjs')} --loop
+1. Once per machine:  ${t('install.mjs')} --user-guard --home "${homeDir(home)}"
+   and  ${t('install.mjs')} --user-heartbeat --home "${homeDir(home)}"
+2. Keep the loop running, through restarts too:  ${t('autostart.mjs')} install --home "${homeDir(home)}"
 3. Open claude in ${homeDir(home)}, accept the trust prompt, and exit.
 4. Open claude in ${path.join(homeDir(home), 'orchestrator')}, run /orchestrator, and say:
    "Clients can cancel up to 24 hours before a session. Change the limit in sample-api, and have the page in sample-ui say so."

@@ -27,6 +27,7 @@ const RULES = [
   [/\b(npm|pnpm|yarn|bun)(?:\.cmd)?\s+(?:\S+\s+)*?(publish|unpublish|deprecate|dist-tag|owner|login|adduser|token)\b/i, 'publishing is blocked: preview.mjs publishes pre-releases'],
   [/\b(dotnet\s+nuget\s+(push|delete)|nuget(?:\.exe)?\s+(push|delete)|twine\s+upload|cargo\s+publish|gem\s+push|mvn\s+(?:\S+\s+)*deploy|gradlew?\s+(?:\S+\s+)*publish|docker\s+(push|login)|podman\s+push|helm\s+(push|install|upgrade|uninstall))\b/i, 'publishing is blocked'],
   [new RegExp(`${AT}(kubectl|terraform\\s+(apply|destroy|import|state)|pulumi\\s+(up|destroy)|az\\s+(webapp|functionapp|containerapp|deployment|keyvault|sql|storage|aks|vm|login)|gcloud|aws|flyctl|fly\\s+deploy|vercel|netlify|wrangler|heroku|railway|ansible-playbook|ssh|scp|sftp|rsync|psexec|Enter-PSSession|Invoke-Command)(?:\\.exe|\\.cmd)?(?=\\s|$)(?!\\s*(--version|--help))`, 'i'), 'production and remote systems are out of reach for sessions'],
+  [/\b(schtasks|(Register|Unregister|Set|Start|Stop|Enable|Disable)-ScheduledTask|autostart\.(ps1|mjs)|crontab|systemctl|loginctl)\b/i, 'what this machine runs by itself is the owner\'s to change'],
   [/--no-verify\b|\bcore\.hooksPath\b|--dangerously|\bbypassPermissions\b/i, 'skipping checks is blocked'],
   [new RegExp(`${AT}claude(?:\\.cmd|\\.exe)?(?=\\s|$)(?!\\s+(--version|agents)\\b)`, 'i'), 'sessions are started and resumed by launch.mjs and wake.mjs'],
 ];

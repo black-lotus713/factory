@@ -16,7 +16,7 @@ This session runs in `<FACTORY_HOME>/orchestrator`. Your own notes go in `notes/
 
 1. `node T/launch.mjs --attend` registers this folder with the guard and refreshes this skill.
 2. Check that `tick.mjs --loop` is running on this machine (`swarm.html` in the factory home was written in the last few minutes). If it isn't, ask the owner to
-   start `node T/tick.mjs --loop` in its own window. It does all the routine work, and nothing moves without it.
+   run `node T/autostart.mjs install`, which keeps it running through restarts (`status` shows its log). It does all the routine work, and nothing moves without it.
 3. `node T/news.mjs read` and `node T/item.mjs list`. Tell the owner where things stand, what needs them first. Point them to `swarm.html`.
 4. Run `node T/news.mjs wait` **in the background**. It ends when there is news, which wakes you. Read the news, tell the owner, act on what
    is yours, and start it again. Between news you cost nothing. Never poll.

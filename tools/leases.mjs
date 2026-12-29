@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_HOME } from './lib/fsutil.mjs';
 import { withLock, writeJsonAtomic, readFileRetry, appendRetry } from './lib/lock.mjs';
 
-export const DEFAULT_HOME = 'C:\\factory-home';
+export { DEFAULT_HOME };
 export const BLOCKED_LIMIT_MS = 15 * 60 * 1000;
 /** Start-time reads on reconcile (D60): attempts, and the wait before each retry (doubled each time). */
 export const START_TIME_ATTEMPTS = 3;

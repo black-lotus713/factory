@@ -31,10 +31,10 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { atomicWriteJson, readJson } from './lib/fsutil.mjs';
+import { atomicWriteJson, readJson, DEFAULT_HOME } from './lib/fsutil.mjs';
 import { withLock } from './lib/lock.mjs';
 
-export const DEFAULT_HOME = 'C:\\factory-home';
+export { DEFAULT_HOME };
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ID_RE = /^[0-9a-f][0-9a-f-]{5,}$/i;
 const MAX_ENTRIES = 500;

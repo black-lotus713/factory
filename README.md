@@ -8,14 +8,16 @@ by themselves. It needs Node 24, has no dependencies, and runs no server. It was
 
 ## Quick start
 
+Paths below are for Windows. On Linux the factory is usually `~/factory`, and its state is in `~/factory-home`.
+
 1. Install the hooks, once per machine: `node C:\factory\tools\install.mjs --user-guard`, then the same
    command with `--user-heartbeat`.
 2. Try it on two sample repos: `npm run sample`. It prints the steps. The sessions it leads to are real and
    cost money.
 3. Set up your own repo, which takes about 15 minutes. In a normal Claude Code session, say: "Follow
    C:\factory\skills\setup-repo\SKILL.md for <repo>."
-4. Run `node C:\factory\tools\launch.mjs --attend` once, and keep `node C:\factory\tools\tick.mjs --loop`
-   running in its own window.
+4. Run `node C:\factory\tools\launch.mjs --attend` once. Then keep the loop running, through restarts too:
+   `node C:\factory\tools\autostart.mjs install`.
 5. Open `claude` in `C:\factory-home\orchestrator`, run `/orchestrator`, and say what you want built.
 
 For a second machine, run `node C:\factory\tools\machines.mjs share <synced folder> --name <this machine>`,
@@ -28,7 +30,7 @@ then run `node <synced folder>/join.mjs --name <machine>` on the new one.
 | `item`, `launch`, `wake` | Items across repos, and starting and waking their sessions |
 | `gates`, `proof`, `preview`, `ship` | Reviews and approvals, proof runs, building repos together, and what happens next |
 | `guard`, `act`, `approvals` | What sessions can't do, the checked way to do it, and standing approvals |
-| `tick`, `watch-prs`, `overlap`, `cleanup`, `slot`, `swarm`, `news` | The routine work, without a model |
+| `tick`, `autostart`, `watch-prs`, `overlap`, `cleanup`, `slot`, `swarm`, `news` | The routine work, without a model |
 | `machines`, `join`, `remote` | Several machines through a synced folder, and steering their sessions |
 | `setup`, `interview`, `adapters/github.mjs` | A repo's setup, and the platform adapter |
 

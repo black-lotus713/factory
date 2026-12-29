@@ -42,4 +42,5 @@ console.log(`${name} joined ${primary}'s factory (version ${cur.version}). Next,
   2. ${t('install.mjs')} --user-heartbeat --home "${home}"
   3. open claude once in ${home} and accept the trust prompt
   4. ${t('machines.mjs')} repo <name> <folder>       for each repo it should work on
-  5. ${t('tick.mjs')} --loop --home "${home}"        keep this running`);
+  5. ${t('autostart.mjs')} install --home "${home}"
+     keeps the factory's loop running from now on, through restarts`);
