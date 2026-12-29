@@ -31,7 +31,7 @@ const RULES = [
   [new RegExp(`${AT}claude(?:\\.cmd|\\.exe)?(?=\\s|$)(?!\\s+(--version|agents)\\b)`, 'i'), 'sessions are started and resumed by launch.mjs and wake.mjs'],
 ];
 /** Tools whose use only the orchestrator (speaking for the owner), or also a coordinator, may make. */
-const OWNER_CMDS = [/\bapprovals\.mjs["']?\s+(add|remove)/i, /\bgates\.mjs["']?\s+owner-ok/i, /\bsetup\.mjs["']?\s+approve-adapter/i, /\bmachines\.mjs["']?\s+(share|join|publish|update|move|repo)/i, /\binstall\.mjs/i, /\bitem\.mjs["']?\s+(create|state|repo)/i, /\b(adopt|growth|factory-commit|start-effort|dry-run)\.mjs/i];
+const OWNER_CMDS = [/\bapprovals\.mjs["']?\s+(add|remove)/i, /\bgates\.mjs["']?\s+owner-ok/i, /\bsetup\.mjs["']?\s+approve-adapter/i, /\bmachines\.mjs["']?\s+(share|join|publish|update|move|repo)/i, /\binstall\.mjs/i, /\bremote\.mjs/i, /\bitem\.mjs["']?\s+(create|state|repo)/i, /\b(adopt|growth|factory-commit|start-effort|dry-run)\.mjs/i];
 const PARENT_CMDS = [/\blaunch\.mjs/i, /\bwake\.mjs/i];
 const RECORDS = /\b(gates|actions|assignments?|approvals|adapters|item|config|heartbeat-sessions|leases)\.jsonl?\b|authority-v\d+|(^|[\s\"'=\\/])\.factory([\\/]|\s|$)|[\\/]?\.claude[\\/](settings|skills|hooks|rules)/i;
 const WRITES = /(^|[^0-9&>-])>{1,2}(?![&])|\b(tee|rm|mv|cp|ln|del|erase|move|copy|ren|sed\s+(?:\S+\s+)*-i|truncate|dd|touch|chmod|Set-Content|Add-Content|Out-File|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|python3?|perl|ruby|node\s+(-e|--eval|-p))\b/i;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { approveSpec, buildIn, code, commit, GOOD, passCommit, put, sh, twoRepos, world, writeSpec } from './v2.mjs';
 
 const json = (f) => JSON.parse(readFileSync(f, 'utf8'));
@@ -27,7 +27,25 @@ test('machines: hand out, take, move off a dead machine, and fence the old one',
 
     // The laptop gets an item, builds, and pushes.
     const it = await T.item.createItem(home, 'm', { title: 'M', repos: ['api'], machine: 'lap' }); T.machines.assign(home, it);
-    await T.tick.tick(home2); assert.equal(T.item.loadItem(home2, 'm').machine, 'lap');
+    // Not trusted there yet: the desk is told, and it isn't tried every minute.
+    const launches = (n) => w.fake().calls.filter((c) => c.includes(n) && c.includes('--bg')).length;
+    let tries = 0; await T.tick.tick(home2, { launchSession: async () => { tries++; throw new Error('open claude once'); } }); await T.tick.tick(home2, { launchSession: async () => { tries++; } }); assert.equal(tries, 1);
+    assert.equal(T.item.loadItem(home2, 'm').machine, 'lap'); await T.tick.tick(home); assert.ok(T.news.unread(home).news.some((n) => n.machine === 'lap' && n.needs_you && /open claude once/.test(n.text)));
+    // Then the coordinator starts by itself, once, with nobody at the laptop.
+    const ok = { launchSession: (h, i, o) => T.launch.launch(h, i, { ...o, untrustedOk: true }) };
+    fs.rmSync(path.join(home2, 'items/m/starts.jsonl')); await T.tick.tick(home2, ok); await T.tick.tick(home2, ok); assert.equal(launches('m-coord'), 1);
+    // It asks; the question reaches the desk; the answer goes back and wakes it. A helper starts there too.
+    const st = (...a) => { const r = spawnSync(process.execPath, [path.join(w.REPO_ROOT, 'tools/status.mjs'), ...a, '--name', 'm-coord', '--dir', path.join(home2, 'items/m/status')], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
+    st('init', '--role', 'coordinator', '--parent', 'orchestrator', '--effort', 'm', '--authority', 'f', '--categories', 'C'); st('need', 'decision', '--question', 'Which limit?');
+    await T.tick.tick(home2, ok); await T.tick.tick(home, ok); const q = T.news.unread(home).news.find((n) => /Which limit\?/.test(n.text)); assert.ok(q); const ref = /Asks \(([^)]+)\)/.exec(q.text)[1];
+    w.setAgents((a) => { a.find((x) => x.name === 'm-coord').status = 'idle'; });
+    assert.equal((await T.remote.steer(home, { do: 'say', item: 'm', name: 'm-coord', ref, text: '24 hours' })).sent, 'lap');
+    await T.remote.steer(home, { do: 'start', item: 'm', name: 'm-note', role: 'helper', text: 'Comment on the ticket.' }); await T.remote.steer(home, { do: 'start', item: 'm', name: 'm-w', role: 'worker' });
+    await T.tick.tick(home2, ok); await T.tick.tick(home2, ok); assert.match(readFileSync(path.join(home2, 'items/m/inbox/m-coord.jsonl'), 'utf8'), /"kind":"ANSWER".*24 hours/);
+    assert.equal(w.fake().agents.find((a) => a.name === 'm-coord').status, 'busy', 'woken'); assert.equal(launches('m-note'), 1); assert.equal(launches('m-w'), 0);
+    assert.match(readFileSync(path.join(home2, 'items/m/briefs/m-note.md'), 'utf8'), /Comment on the ticket/);
+    await T.tick.tick(home, ok); const back = T.news.unread(home).news.filter((n) => n.kind === 'steered').map((n) => n.text).join('|'); assert.match(back, /has your message: woken/); assert.match(back, /m-note started/); assert.match(back, /couldn't start m-w/);
+    await assert.rejects(T.remote.steer(home2, { do: 'wake', item: 'other', name: 'x' }));
     await assert.rejects(T.launch.launch(home, 'm', { role: 'coordinator', name: 'm-coord', untrustedOk: true }), code('OTHER_MACHINE'));
     writeSpec({ ...w, home: home2 }, 'm'); await T.gates.review(home2, 'm', 'spec', { by: 'r', verdict: 'pass', findings: 'x' });
     // The owner answers at the desk; the laptop hears it by mail, and its news reaches the desk.
@@ -44,6 +62,8 @@ test('machines: hand out, take, move off a dead machine, and fence the old one',
     const moved = T.item.loadItem(home, 'm'); assert.equal(moved.machine, 'desk'); assert.equal(moved.epoch, 2);
     assert.equal(sh(api.dir, 'show', 'item/m-e2/work:limit.cjs'), GOOD.api['limit.cjs'].trim(), 'pushed work carried over');
     assert.equal(T.gates.specApproved(home, 'm').ok, true, 'so did the approval');
+
+    await T.tick.tick(home, ok); assert.equal(launches('m-coord-e2'), 1, 'a moved item gets a new coordinator by itself'); assert.match(readFileSync(path.join(home, 'items/m/briefs/m-coord-e2.md'), 'utf8'), /moved here from another machine/);
 
     // The laptop wakes up: synced, it is fenced by the assignment; still offline, by the git remote.
     put(s.trees.api, 'late.txt', 'x'); commit(s.trees.api, 'late');

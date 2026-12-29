@@ -284,3 +284,6 @@ copy only when the remote itself confirms its commits and nothing unexplained is
 One orchestrator assigns, so machines never race for an item, and no Git-based claims are needed. A moved
 item's branches carry its new epoch (`item/<id>-e2/...`), so the git remote stops a stale machine even when
 its synced folder is out of date.
+
+## D83: The orchestrator steers every machine (Patrick, 2026-12-28)
+Nobody should have to sit at a second machine. An item that arrives there, new or moved, gets its coordinator from that machine's tick. The orchestrator starts helpers, answers questions, and wakes sessions anywhere through `remote.mjs`: mail from the primary, done once, with the result back as news. A machine takes these only from the primary, and only for coordinators and helpers.

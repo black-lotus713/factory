@@ -32,7 +32,7 @@ export async function world(opts = {}) {
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_NOSYSTEM: '1' });
   delete process.env.FACTORY_SESSION; delete process.env.FACTORY_STATUS_DIR; delete process.env.FACTORY_DIR;
   const T = {};
-  for (const m of ['item', 'gates', 'proof', 'preview', 'ship', 'act', 'approvals', 'guard', 'launch', 'machines', 'tick', 'news', 'cleanup', 'swarm', 'overlap', 'setup', 'profile', 'install', 'wake', 'interview', 'heartbeat', 'status', 'inbox', 'slot', 'watch-prs', 'browser-check']) T[m.replace(/-(\w)/g, (_, c) => c.toUpperCase())] = await importTool(`${m}.mjs`);
+  for (const m of ['item', 'gates', 'proof', 'preview', 'ship', 'act', 'approvals', 'guard', 'launch', 'machines', 'tick', 'news', 'cleanup', 'swarm', 'overlap', 'setup', 'profile', 'install', 'wake', 'interview', 'heartbeat', 'status', 'inbox', 'slot', 'watch-prs', 'browser-check', 'remote']) T[m.replace(/-(\w)/g, (_, c) => c.toUpperCase())] = await importTool(`${m}.mjs`);
 
   T.install.installUserHeartbeat({ home });
 

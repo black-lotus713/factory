@@ -26,11 +26,19 @@ This session runs in `<FACTORY_HOME>/orchestrator`. Your own notes go in `notes/
 - Find out what the owner wants and why, which repos it touches, and what comes first when one builds on another. If it isn't clear, ask.
 - `node T/item.mjs create <item> --title "..." --repos api,ui [--kind bug] [--source <tracker id>] [--machine <name>] --text "<the request, in their words>"`.
   Order the repos by what the others build on.
-- On this machine, start its coordinator: `node T/launch.mjs <item> --role coordinator --name <item>-coord`. An item on another machine is taken there by its
-  own tick, and someone at that machine starts the coordinator.
+- On this machine, start its coordinator: `node T/remote.mjs start <item> <item>-coord --role coordinator`. On another machine it starts by itself once the item
+  arrives there, and news tells you.
 - A single outside change, such as a tracker comment: use the item it belongs to, or create a small one whose `--source` is the tracker id. Start a
-  `helper` on it with `--tell "<exactly what to do>"`. Once it is done, set that small item to `closed` with `item.mjs state`.
+  `helper` on it: `node T/remote.mjs start <item> <item>-<name> --role helper --text "<exactly what to do>"`. Once it is done, set that small item to `closed` with `item.mjs state`.
 - One coordinator per item, across all its repos. Only you hand out items.
+
+## Steering
+
+`remote.mjs` works the same for an item on any machine. For another machine the answer comes back as news within a round or two.
+
+- Answer a coordinator's question: `node T/remote.mjs say <item> <session> --ref <need id> --text "<answer>"`. News shows the question and its id.
+- Tell it something: the same without `--ref`. Get it moving again: `node T/remote.mjs wake <item> <session>`.
+- You talk to coordinators and helpers. A coordinator talks to its own sessions.
 
 ## What only the owner decides
 

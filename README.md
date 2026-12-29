@@ -29,7 +29,7 @@ then run `node <synced folder>/join.mjs --name <machine>` on the new one.
 | `gates`, `proof`, `preview`, `ship` | Reviews and approvals, proof runs, building repos together, and what happens next |
 | `guard`, `act`, `approvals` | What sessions can't do, the checked way to do it, and standing approvals |
 | `tick`, `watch-prs`, `overlap`, `cleanup`, `slot`, `swarm`, `news` | The routine work, without a model |
-| `machines`, `join` | Several machines through a synced folder |
+| `machines`, `join`, `remote` | Several machines through a synced folder, and steering their sessions |
 | `setup`, `interview`, `adapters/github.mjs` | A repo's setup, and the platform adapter |
 
 ---

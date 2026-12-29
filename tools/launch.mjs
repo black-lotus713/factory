@@ -88,7 +88,7 @@ export async function prepare(home, id, { role, name, parent = 'orchestrator', t
   if (old?.id) throw codedError('EXISTS', `session ${name} was already launched (${old.id}); wake.mjs resumes it`);
   const item = loadItem(home, id);
   const mine = readConfig(home).machine;
-  if (item.machine !== mine) throw codedError('OTHER_MACHINE', `${id} runs on ${item.machine}, not ${mine}`);
+  if (item.machine !== mine) throw codedError('OTHER_MACHINE', `${id} runs on ${item.machine}, not ${mine}: remote.mjs start does it there`);
   assertGuard();
   const rs = (repos?.length ? repos : item.repos.map((r) => r.name)).map((n) => repoOf(item, n));
   if (role === 'worker' && rs.length !== 1) throw codedError('ONE_REPO', 'a worker builds in one repo: launch one per repo');

@@ -19,14 +19,16 @@ import { ownerOk, specApproved, status } from './gates.mjs';
 import { overlaps } from './overlap.mjs';
 import { cleanup } from './cleanup.mjs';
 import { writeSwarm } from './swarm.mjs';
+import { perform, startArrived } from './remote.mjs';
+import { launch } from './launch.mjs';
 
 const QUIET_MIN = 20;
 const short = (s) => sha256(String(s)).slice(0, 12);
 
-export async function tick(home, { listing = readListing, wakeSession = wake } = {}) {
-  return withLock(path.join(homeDir(home), 'machine', 'tick.lock'), () => round(home, { listing, wakeSession }), { timeoutMs: 1000, staleMs: 3 * 3600e3 });
+export async function tick(home, { listing = readListing, wakeSession = wake, launchSession = launch } = {}) {
+  return withLock(path.join(homeDir(home), 'machine', 'tick.lock'), () => round(home, { listing, wakeSession, launchSession }), { timeoutMs: 1000, staleMs: 3 * 3600e3 });
 }
-async function round(home, { listing, wakeSession }) {
+async function round(home, { listing, wakeSession, launchSession }) {
   const log = []; const cfg = readConfig(home);
   const step = async (name, fn, item = null) => {
     try { const r = await fn(); if (r) log.push(`${item ? `${item}: ` : ''}${name}: ${typeof r === 'string' ? r : JSON.stringify(r)}`); return r; } catch (err) {
@@ -37,6 +39,13 @@ async function round(home, { listing, wakeSession }) {
   };
   await step('heartbeat', () => { beat(home); });
   if (cfg.share) {
+    await step('assignments', async () => {
+      const r = takeAssigned(home);
+      for (const id of r.taken) await tell(home, { kind: 'assigned', item: id, text: `${cfg.machine} has it now` });
+      for (const id of r.lost) await tell(home, { kind: 'moved', item: id, text: `moved away from ${cfg.machine}; its sessions here can no longer push` });
+      for (const w of r.waiting) await tell(home, { kind: 'waiting', item: w.item, text: `${cfg.machine} can't take it yet: ${w.why}`, needs_you: true, key: `take:${w.item}:${short(w.why)}` });
+      return r.taken.length || r.lost.length ? r : null;
+    });
     await step('mail', async () => {
       const r = await takeMail(home, async (m) => {
         if (m.type === 'news' && isPrimary(cfg)) return tell(home, { ...m.news, from: m.from });
@@ -47,17 +56,17 @@ async function round(home, { listing, wakeSession }) {
             return tell(home, { kind: 'changed', item: m.item, text: `your yes (${m.what}) came after it changed: look again`, needs_you: true });
           }
         }
+        if (m.type === 'steer' && m.from === cfg.primary) {
+          // Done once: a failure is the orchestrator's to look at, never repeated by itself. An item still on its way waits.
+          try { return await tell(home, { kind: 'steered', item: m.item, text: await perform(home, m, { wakeSession, launchSession }) }); } catch (err) {
+            if (err.code === 'NO_ITEM') throw err;
+            return tell(home, { kind: 'steered', item: m.item, text: `couldn't ${m.do} ${m.name}: ${err.message}`, needs_you: true });
+          }
+        }
         throw Object.assign(new Error(`unexpected mail ${m.type} from ${m.from}`), { code: 'BAD_MAIL' });
       });
       for (const f of r.failed) await tell(home, { kind: 'mail', item: f.letter.item ?? null, text: `couldn't act on mail (${f.letter.type}): ${f.why}`, needs_you: true, key: `mail:${f.mail}` });
       return r.done.length ? `${r.done.length} handled` : null;
-    });
-    await step('assignments', async () => {
-      const r = takeAssigned(home);
-      for (const id of r.taken) await tell(home, { kind: 'assigned', item: id, text: `${cfg.machine} has it now and needs its coordinator started`, needs_you: false });
-      for (const id of r.lost) await tell(home, { kind: 'moved', item: id, text: `moved away from ${cfg.machine}; its sessions here can no longer push` });
-      for (const w of r.waiting) await tell(home, { kind: 'waiting', item: w.item, text: `${cfg.machine} can't take it yet: ${w.why}`, needs_you: true, key: `take:${w.item}:${short(w.why)}` });
-      return r.taken.length || r.lost.length ? r : null;
     });
     if (isPrimary(cfg)) await step('machines', async () => { for (const m of machines(home)) if (m.silent_minutes > DEAD_MIN && m.items?.length) await tell(home, { kind: 'silent', text: `${m.machine} has been silent for over ${DEAD_MIN} minutes with ${m.items.join(', ')}: move them?`, needs_you: true, key: `silent:${m.machine}:${m.at}` }); });
     else await step('update', () => { const u = update(home); return u.updated ? `now on factory ${u.version}` : null; });
@@ -68,6 +77,7 @@ async function round(home, { listing, wakeSession }) {
   if (open.some((i) => sessionsOf(home, i.id).some((x) => x.id))) await step('sessions', () => { agents = listAgents(listing()); });
   for (const it of open) {
     const id = it.id;
+    await step('coordinator', async () => { const n = await startArrived(home, it, { launchSession }); if (!n) return null; await tell(home, { kind: 'started', item: id, text: `${n} started on ${cfg.machine}` }); return `started ${n}`; }, id);
     if (agents) await step('wake', () => wakeWhere(home, it, agents, wakeSession), id);
     await step('PRs', async () => { const c = await watchItem(home, id, async (cs) => { for (const x of cs) await toCoordinator(home, id, `${x.repo} PR ${x.pr}: ${x.text}`, wakeSession); }); return c.length ? `${c.length} changes` : null; }, id);
     await step('shipping', () => advance(home, id, wakeSession), id);
@@ -106,8 +116,9 @@ async function wakeWhere(home, it, agents, wakeSession) {
     // An open question counts even if the session forgot to say it is waiting. Answered ones leave the list.
     if (st && (ATTENTION.includes(st.state) || st.needs?.length) && seen[s.name] !== st.updated) {
       const what = `${s.name} is ${st.state.replace(/_/g, ' ')}${st.next_step ? `: ${st.next_step}` : ''}`;
+      const asks = (st.needs || []).map((n) => ` Asks (${n.id}): ${n.question}`).join('');
       const owner = st.state === 'held_for_owner' || (st.needs || []).some((n) => n.kind === 'owner_gate');
-      if (s.parent === 'orchestrator' || owner) await tell(home, { kind: 'session', item: it.id, text: what, needs_you: owner || ['waiting_decision', 'failed', 'blocked_env'].includes(st.state), key: `session:${s.name}:${st.updated}` });
+      if (s.parent === 'orchestrator' || owner) await tell(home, { kind: 'session', item: it.id, text: what + asks, needs_you: owner || ['waiting_decision', 'failed', 'blocked_env'].includes(st.state), key: `session:${s.name}:${st.updated}` });
       let delivered = true;
       if (s.parent !== 'orchestrator') { const w = await go(s.parent); delivered = !!w.woken; } // busy: it may end its turn without looking, so try again next round
       if (delivered) { seen[s.name] = st.updated; atomicWriteJson(file, seen); }
