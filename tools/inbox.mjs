@@ -27,7 +27,7 @@ import { withLock } from './lib/lock.mjs';
 import { readSnapshot, formatSnapshot } from './status.mjs';
 import { parseAgents } from './leases.mjs';
 
-export const KINDS = Object.freeze(['ANSWER', 'GRANT', 'REVOKE', 'REBASE', 'PAUSE', 'RESUME', 'ABORT', 'MERGE']);
+export const KINDS = Object.freeze(['ANSWER', 'GRANT', 'REVOKE', 'REBASE', 'PAUSE', 'RESUME', 'ABORT', 'MERGE', 'NEWS']);
 export const URGENT = Object.freeze(['PAUSE', 'ABORT', 'REVOKE']);
 const NEEDS_REF = new Set(['ANSWER', 'GRANT', 'REVOKE', 'MERGE']);
 const FIELDS = new Set(['seq', 'at', 'from', 'kind', 'ref', 'text']);

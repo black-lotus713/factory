@@ -29,6 +29,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } f
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { globMatch } from './lib/common.mjs';
 
 export const LOOPBACK_HOSTS = Object.freeze(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
@@ -148,11 +149,11 @@ async function deadPort() {
 }
 
 /** The off-host block, as browser flags. */
-export function blockArgs(proxyPort) {
+export function blockArgs(proxyPort, hosts = []) {
   return [
     `--proxy-server=http://127.0.0.1:${proxyPort}`,
-    '--proxy-bypass-list=127.0.0.1;localhost;[::1]',
-    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
+    `--proxy-bypass-list=${['127.0.0.1', 'localhost', '[::1]', ...hosts].join(';')}`,
+    `--host-resolver-rules=${['MAP * ~NOTFOUND', ...['127.0.0.1', 'localhost', ...hosts].map((h) => `EXCLUDE ${h}`)].join(', ')}`,
     '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-default-apps',
     '--disable-domain-reliability', '--disable-client-side-phishing-detection', '--no-first-run',
@@ -197,8 +198,23 @@ async function preflight(url, timeoutMs) {
 
 // ---------- the check ----------
 
+/**
+ * Look at an unmerged build inside the running app of a test environment (D81): only a host the repo's setup lists, chosen
+ * by the owner; the changed files come from this machine (`serve`: glob=loopback url); and nothing can be saved.
+ */
+export function assertAppUrl(raw, hosts) {
+  let u; try { u = new URL(raw); } catch { throw codedError('NOT_LOOPBACK', `not a URL: ${raw}`); }
+  if (!/^https?:$/.test(u.protocol) || !hosts.includes(u.hostname)) throw codedError('NOT_LISTED', `${u.hostname} is not in this repo's setup under screens.hosts`);
+  return u;
+}
+/** Requests that can save something. GraphQL reads are POSTs too: they are blocked with the rest. */
+export const saves = (method) => !['GET', 'HEAD', 'OPTIONS'].includes(String(method).toUpperCase());
+
 export async function browserCheck(opts = {}) {
-  const u = assertLoopbackUrl(opts.url);
+  const appHosts = opts.appHosts || [];
+  const u = appHosts.length ? assertAppUrl(opts.url, appHosts) : assertLoopbackUrl(opts.url);
+  const blockSaving = appHosts.length > 0 || !!opts.blockSaving;
+  const serve = (opts.serve || []).map((x) => { const i = x.indexOf('='); return { glob: x.slice(0, i), to: assertLoopbackUrl(x.slice(i + 1)).href }; });
   const url = u.href;
   const width = Number(opts.width) || 1280;
   const height = Number(opts.height) || 800;
@@ -220,6 +236,7 @@ export async function browserCheck(opts = {}) {
     throw codedError('NEEDS_PLAYWRIGHT', `--script needs playwright or playwright-core in the repo's own deps (--repo ${opts.repo || '(none)'}); `
       + 'never install it for this: ask your parent, or use --expect-text with the binary fallback');
   }
+  if ((blockSaving || serve.length) && !pw) throw codedError('NEEDS_PLAYWRIGHT', 'blocking saves needs playwright or playwright-core in the repo\'s own deps');
   mkdirSync(outDir, { recursive: true });
   const proxyPort = await deadPort();
   const block = describeBlock(proxyPort);
@@ -235,15 +252,22 @@ export async function browserCheck(opts = {}) {
       const mod = await import(pathToFileURL(pw.entry).href);
       const chromium = mod.chromium || mod.default?.chromium;
       if (!chromium) throw codedError('BAD_PLAYWRIGHT', `${pw.entry} exports no chromium`);
-      const b = await chromium.launch({ channel: browser.kind, headless: true, args: blockArgs(proxyPort), timeout: timeoutMs });
+      const b = await chromium.launch({ channel: browser.kind, headless: true, args: blockArgs(proxyPort, appHosts), timeout: timeoutMs });
       try {
-        const ctx = await b.newContext({ viewport: { width, height }, serviceWorkers: 'block' });
-        await ctx.route('**/*', (route) => {
+        const ctx = await b.newContext({ viewport: { width, height }, serviceWorkers: 'block', ...(opts.storageState ? { storageState: opts.storageState } : {}) });
+        if (blockSaving) {
+          if (!ctx.routeWebSocket) throw codedError('NEEDS_PLAYWRIGHT', 'this playwright is too old to block web sockets (1.48 or newer)');
+          await ctx.routeWebSocket(/.*/, (ws) => { result.blocked.push(`socket ${ws.url()}`); ws.close(); });
+        }
+        await ctx.route('**/*', async (route) => {
           const req = route.request();
           let host = '';
           try { host = new URL(req.url()).hostname; } catch { /* data:, blob: */ }
           const scheme = req.url().split(':')[0];
-          if (['data', 'blob'].includes(scheme) || isLoopbackHost(host)) return route.continue();
+          if (blockSaving && saves(req.method())) { result.blocked.push(`${req.method()} ${req.url()}`); return route.abort('blockedbyclient'); }
+          const mine = serve.find((x) => globMatch(x.glob, new URL(req.url()).pathname));
+          if (mine) return route.fulfill({ response: await route.fetch({ url: new URL(path.posix.basename(new URL(req.url()).pathname), mine.to).href }) });
+          if (['data', 'blob'].includes(scheme) || isLoopbackHost(host) || appHosts.includes(host)) return route.continue();
           result.blocked.push(req.url());
           return route.abort('blockedbyclient');
         });
@@ -322,6 +346,10 @@ const USAGE = `usage: browser-check.mjs <url> [--repo <worktree>] [--out <dir>] 
           an array of { name, ok, detail }, a boolean, or throws) needs Playwright.
   --out: default <effort dir>\\artifacts\\<session> (--effort-dir/--session, else FACTORY_EFFORT_DIR or the parent of
           FACTORY_STATUS_DIR, and FACTORY_SESSION), else a temp folder. Refused inside a git worktree unless gitignored.
+  --block-saving: every request that could save something is blocked (needs Playwright).
+  --app: look at an unmerged build inside a test environment's running app instead of on loopback. The host must be in the
+          repo's setup (screens.hosts), and saving is always blocked. --serve "<path glob>=http://127.0.0.1:<port>/dir/"
+          (comma-separated) answers matching files from your build. --storage-state <file>: a sign-in the owner saved.
   Check your own app's port only (the server your session started). Each screenshot gets <name>.png.json beside it
   (url, host, port, time, checks). Every off-host request from the browser is blocked (the app's own server is not
   constrained by this: the L rules govern it). Nothing is ever installed or downloaded. Exit 0 pass, 1 fail, 2 refused.`;
@@ -340,6 +368,14 @@ function parseArgs(argv) {
   return { pos, flags };
 }
 
+async function listedHosts(repo) {
+  if (!repo) throw codedError('NOT_LISTED', '--app needs --repo');
+  const { loadSetup } = await import('./setup.mjs');
+  const { hosts } = loadSetup(repo).setup.screens;
+  if (!hosts?.length) throw codedError('NOT_LISTED', 'this repo\'s setup lists no screens.hosts');
+  return hosts;
+}
+
 async function main(argv) {
   const { pos, flags } = parseArgs(argv);
   if (!pos[0] || flags.help) { console.error(USAGE); return 2; }
@@ -347,7 +383,9 @@ async function main(argv) {
   const res = await browserCheck({
     url: pos[0], repo: str('repo') || str('cwd'), out: str('out'), effortDir: str('effort-dir'), session: str('session'),
     script: str('script'), expectText: str('expect-text'), width: str('width'), height: str('height'),
-    timeoutMs: str('timeout'), browser: str('browser'),
+    timeoutMs: str('timeout'), browser: str('browser'), blockSaving: flags['block-saving'] === true,
+    serve: str('serve') ? str('serve').split(',') : [], storageState: str('storage-state'),
+    appHosts: flags.app === true ? await listedHosts(str('repo')) : [],
   });
   if (flags.json) {
     const { dom, ...rest } = res;
@@ -370,6 +408,6 @@ async function main(argv) {
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => {
     console.error(`browser-check: ${err.code ? `${err.code}: ` : ''}${err.message}`);
-    process.exitCode = ['NOT_LOOPBACK', 'OUT_IN_GIT', 'NEEDS_PLAYWRIGHT', 'NO_BROWSER'].includes(err.code) ? 2 : 1;
+    process.exitCode = ['NOT_LOOPBACK', 'OUT_IN_GIT', 'NOT_LISTED', 'NEEDS_PLAYWRIGHT', 'NO_BROWSER'].includes(err.code) ? 2 : 1;
   });
 }
