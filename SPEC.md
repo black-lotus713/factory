@@ -1,3 +1,5 @@
+> Version 1's build spec, kept as history. Version 2: [docs/v2.md](docs/v2.md) and D75 to D82 in [DECISIONS.md](DECISIONS.md).
+
 # Factory — build spec (v1)
 
 Save this file as `SPEC.md` at the root of the factory repo.

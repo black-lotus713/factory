@@ -243,3 +243,44 @@ When Patrick answers a decision that implies outward actions (e.g. a stack that 
 
 ## D74: Follow-ups to D73: the decision is the recorded answer; own port only; sidecars (Patrick, 2026-12-05)
 1. Patrick's 2026-12-05 decision (D73) is the recorded answer for the default `browser-test 127.0.0.1` / `localhost` bindings: the entries scan settles and adopt adds (to a new or an existing profile) carry `decision: "D73 (Patrick 2026-12-05)"` (`BROWSER_TEST_DECISION` in `scan.mjs`; the profile schema's optional `decision` field), and no per-repo decisions line is written. A profile written before this keeps its entries as they are. 2. `--script` files and the repo's own Playwright tests run under A as ordinary local work. 3. The off-host block covers the browser only: the app server the session starts is governed by the existing L rules (no off-host calls without a binding or Patrick's answer); core, task worker and integrator briefs say so. 4. A repo opts out only through a growth answer from Patrick (a deny for the signature, which wins over the settled entry). 5. `browser-check.mjs` records the URL's host and port with each screenshot: a `<name>.png.json` sidecar next to the PNG (url, host, port, taken_at, mode, session, checks, pass, blocked count; `result.sidecar`), and the printed summary names host, port and sidecar. Briefs: your own app's port only (the server your session started); this is a brief rule recorded in the sidecar, not enforced by the tool. Artifacts cleanup stays with effort archiving. Checked: a local node server on 127.0.0.1 and the Edge binary: PNG and sidecar written side by side, sidecar port equal to the server's. base.md, design 5.4/16, adopt summary line.
+
+## D75: "The owner" replaces a person's name (Patrick, 2026-12-28)
+Rules, code, and schemas say `owner` (`owner_only`, `owner-direct`, `held_for_owner`), so any developer can
+use the factory. Older profiles and decisions are still read with the old names and never rewritten. This
+file, SPEC.md, and spike-findings.md keep the name as history. Efforts in progress finish on the version that
+started them.
+
+## D76: Items replace the per-repo orchestrator (Patrick, 2026-12-28)
+An item is a folder under `<FACTORY_HOME>/items/` that lists its repos in build order, with one coordinator
+across all of them. One attended orchestrator hands out all work. Sessions are launched by plain code
+(`launch.mjs`) and registered before they start, so the guard knows them from the first tool call. Version 1's
+efforts stay as they were.
+
+## D77: A repo's setup decides how it ships; the strict version is the default (Patrick, 2026-12-28)
+This replaces "main and releases are only ever done by the owner" for repos that opt in with
+`shipping.mode: auto`. Only plain code merges or releases, never a session. It does so only when the change is
+proven, gated, and not consequential. K, L, and M still can't be granted. Setup is read only from the git remote (its main branch, or `factory/adopt` until that is merged), never from a local branch.
+
+## D78: Three different sessions at the plan and commit gates; two and the owner for specs (Patrick, 2026-12-28)
+Records name the text's hash or the exact commits, so any change voids them. Features use the commit gate too,
+since they can ship without a person looking.
+
+## D79: Proof is tests that catch a break, not coverage (Patrick, 2026-12-28)
+Coverage shows that a line ran. It doesn't show that anything checked the result. Each rule's test must fail
+on the old code, pass on the new, and fail when a reviewer breaks the behaviour. A command that can't run is
+an error, never a failing test. Multi-repo items are built together from pre-release packages first.
+
+## D80: The guard ships with the factory; adapters don't (Patrick, 2026-12-28)
+Setup may write an adapter for any platform. It runs only after the owner reads that exact text on that
+machine. The guard is never generated, and a repo's setup can only add to it. Standing approvals cover
+releases only, always with limits. A test kit that every adapter must pass is deferred.
+
+## D81: Routine work uses no model (Patrick, 2026-12-28)
+`tick.mjs` wakes sessions, watches PRs, merges, releases, cleans up, and draws the swarm view. PR text reaches
+a coordinator as information. Text that reads like a change of authority isn't passed on. Cleanup removes a
+copy only when the remote itself confirms its commits and nothing unexplained is left in it.
+
+## D82: Machines share a folder with one writer per file; moved items change branch names (Patrick, 2026-12-28)
+One orchestrator assigns, so machines never race for an item, and no Git-based claims are needed. A moved
+item's branches carry its new epoch (`item/<id>-e2/...`), so the git remote stops a stale machine even when
+its synced folder is out of date.

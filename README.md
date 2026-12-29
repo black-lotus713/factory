@@ -1,24 +1,64 @@
 # Factory
 
+Factory runs software work as real background Claude Code sessions, steered by one developer from one session.
+Work items can span several repos and machines, no worker can pass its own work, and proven changes can ship
+by themselves. It needs Node 24, has no dependencies, and runs no server. It was built for Windows first.
+
+**Start with [docs/v2.md](docs/v2.md)**, which covers how it works, what asks you, and its limits.
+
+## Quick start
+
+1. Install the hooks, once per machine: `node C:\factory\tools\install.mjs --user-guard`, then the same
+   command with `--user-heartbeat`.
+2. Try it on two sample repos: `npm run sample`. It prints the steps. The sessions it leads to are real and
+   cost money.
+3. Set up your own repo, which takes about 15 minutes. In a normal Claude Code session, say: "Follow
+   C:\factory\skills\setup-repo\SKILL.md for <repo>."
+4. Run `node C:\factory\tools\launch.mjs --attend` once, and keep `node C:\factory\tools\tick.mjs --loop`
+   running in its own window.
+5. Open `claude` in `C:\factory-home\orchestrator`, run `/orchestrator`, and say what you want built.
+
+For a second machine, run `node C:\factory\tools\machines.mjs share <synced folder> --name <this machine>`,
+then run `node <synced folder>/join.mjs --name <machine>` on the new one.
+
+## Tools for items
+
+| Tool | What it does |
+|---|---|
+| `item`, `launch`, `wake` | Items across repos, and starting and waking their sessions |
+| `gates`, `proof`, `preview`, `ship` | Reviews and approvals, proof runs, building repos together, and what happens next |
+| `guard`, `act`, `approvals` | What sessions can't do, the checked way to do it, and standing approvals |
+| `tick`, `watch-prs`, `overlap`, `cleanup`, `slot`, `swarm`, `news` | The routine work, without a model |
+| `machines`, `join` | Several machines through a synced folder |
+| `setup`, `interview`, `adapters/github.mjs` | A repo's setup, and the platform adapter |
+
+---
+
+# Single-repo efforts (version 1)
+
+This part describes the original flow: an unattended orchestrator for one effort on one repo. It still works,
+and version 2 uses its profiles, status files, inboxes, and leases. The guard and gates above don't apply to
+it.
+
 A small, product-agnostic setup for running a dependency graph of work items as **real background Claude Code
-sessions**, managed by one orchestrator session, with Patrick as the decision-maker. It is applied to a working
+sessions**, managed by one orchestrator session, with the owner as the decision-maker. It is applied to a working
 repo; it is not part of any product. Windows 10 first, Node 24, no dependencies, no services.
 
 - What and why: [docs/design.md](docs/design.md) (roles, authority, trust, messages, status files, leases,
   restart, watchdog). Evidence: [docs/spike-findings.md](docs/spike-findings.md). Build spec: [SPEC.md](SPEC.md).
 - Authority is by fixed **base categories** A-N ([categories/base.md](categories/base.md)). K, L and M (main and
-  production, anything external, the rules) are Patrick's, always. Each working repo has a **profile** that binds
-  its concrete actions to those categories; anything unbound fails closed. Patrick may add **repo categories**
-  (ids O-Z, then OO-ZZ) to a repo's profile: always grantable, never K, L or M, created only by his answer.
+  production, anything external, the rules) are the owner's, always. Each working repo has a **profile** that binds
+  its concrete actions to those categories; anything unbound fails closed. The owner may add **repo categories**
+  (ids O-Z, then OO-ZZ) to a repo's profile: always grantable, never K, L or M, created only by their answer.
 - Two factories: this repo is the **base factory** (categories, tools, briefs, skills; it changes only by a new
   factory version). Each product repo's `.factory\` is its **living factory** (profile versions, decisions, repo
   categories), committed in that repo's git. Factory changes are committed only on `factory/<effort>` branches
   (adoption: `factory/adopt`) by `tools/factory-commit.mjs`, and contain only `.factory/` paths. The integrator
-  may merge them into the gate; they reach main only by Patrick's main merge. No factory path touches main.
+  may merge them into the gate; they reach main only by the owner's main merge. No factory path touches main.
   Efforts on one repo write `.factory` in turn, under the machine-wide lease `factory-config:<repo>`
   (`factory-commit.mjs lock`), and only the orchestrator holds the commit right its authority file states.
 - A repo may carry a thin **launcher**: the `orchestrate` skill in `<repo>\.claude\` (and optionally the heartbeat
-  hook), installed by `tools/install.mjs` on branch `factory/install`, which only Patrick merges (the integrator's
+  hook), installed by `tools/install.mjs` on branch `factory/install`, which only the owner merges (the integrator's
   `factory/*` right excludes it). It calls the factory's scripts; nothing of the factory is vendored.
 - Sessions talk through files; messages are only doorbells. Up: `status.mjs` prints `DOORBELL <state> <updated>`
   only for attention states and new needs, and the parent reads the current file (`inbox.mjs changed`), dropping
@@ -47,19 +87,19 @@ worktree `factory-wt\` (branch `factory/<effort>`): the `.factory` in force duri
 2. See what the factory would ask: `node C:\factory\tools\adopt.mjs <repo>` (prints the question batch; writes
    nothing).
 3. Tune: in a Claude Code session, run the `tune-categories` skill (`C:\factory\skills\tune-categories\SKILL.md`)
-   on the repo. It scans, asks Patrick every unsettled item in one batch, follows up until each answer is clear
+   on the repo. It scans, asks the owner every unsettled item in one batch, follows up until each answer is clear
    (allow or deny, category, scope, duration), writes an answers file, runs
    `node C:\factory\tools\adopt.mjs apply <repo> --answers <file> --push`, and shows the diff.
 4. The result is `.factory\profile-v1.yaml` and `decisions.jsonl`, committed on branch `factory/adopt` (created
    from the gate; `--base <branch>` if there is none yet) in `%FACTORY_HOME%\efforts\<repo>\adopt\factory-wt` and
    pushed. The repo's main checkout is untouched. The integrator may merge `factory/adopt` into the gate;
-   Patrick's main merge takes it to main.
+   the owner's main merge takes it to main.
 5. Every new profile carries, settled and never asked, the default A binding `browser-test 127.0.0.1` /
    `localhost` (D73): sessions holding A check their own app visually on loopback with
    `node C:\factory\tools\browser-check.mjs http://127.0.0.1:<port>/ --repo <worktree> --out <effort dir>\artifacts\<session>`
    (installed Edge/Chrome, through the repo's own Playwright if it has one; nothing downloaded; off-host blocked;
    screenshots outside git). A repo adopted before D73 gets it by re-running `adopt.mjs apply <repo>` (it adds the
-   newly settled entries as the next profile version, asking nothing) or through a growth answer from Patrick.
+   newly settled entries as the next profile version, asking nothing) or through a growth answer from the owner.
 
 ## Install the heartbeat hooks (once per machine; recommended)
 
@@ -78,7 +118,7 @@ the repo-level hook (`--with-heartbeat`, below), that one stands down, so nothin
 
 ## Install the launcher (optional)
 
-After adoption, Patrick can put a thin launcher into the repo, so an effort starts from inside it:
+After adoption, the owner can put a thin launcher into the repo, so an effort starts from inside it:
 
 ```
 node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push
@@ -97,14 +137,14 @@ node C:\factory\tools\install.mjs <repo> [--with-heartbeat] --push
 - These files are the repo's rules (M): they are committed only on branch `factory/install` (from main, `--base`
   to change; worktree `%FACTORY_HOME%\efforts\<repo>\install\factory-wt`) by `factory-commit.mjs commit-install`,
   whose allowlist is exactly those two paths; anything else changed there refuses. `--push` pushes that branch
-  only. The main checkout is untouched. **Patrick merges `factory/install` himself**; the integrator never does.
+  only. The main checkout is untouched. **The owner merges `factory/install` themselves**; the integrator never does.
 - Re-running with nothing new commits nothing; a newer factory version updates the skill and prints the diff.
 
 ## Start an effort
 
 With the launcher installed and merged: in a Claude Code session in the repo, run `/orchestrate <effort>`. It asks
-Patrick for the goal, items and per-effort grants, shows the authority file and launch command, and launches the
-orchestrator on his go. Without it, the same steps by hand:
+the owner for the goal, items and per-effort grants, shows the authority file and launch command, and launches the
+orchestrator on their go. Without it, the same steps by hand:
 
 1. Write the effort's README (goal, scope, the items and their dependencies, any effort rules: which roles get
    which categories, concurrency) and the grants as JSON, e.g. `{"integrator":["A","C","D"],"task_worker":["A","B"]}`
@@ -117,9 +157,9 @@ orchestrator on his go. Without it, the same steps by hand:
    (`briefs\<effort>-orch.md`), the `.parent` file and `state.md`, and prints the launch command. It warns (never
    refuses) when the repo's installed orchestrate skill differs from this factory's (with the diff), and alerts
    when the gate holds `factory/install` commits (`tools/check-gate.mjs`).
-3. Launch on Patrick's go: the same command, with the same grants, and `--approve` instead of `--print`.
-   `--approve` turns exactly the draft he was shown into the immutable `authority-v1.md` (with `approved_by`, only
-   `patrick` or `patrick-direct`, and `approved_at`); without the grants it refuses (`GRANTS_REQUIRED`), and
+3. Launch on the owner's go: the same command, with the same grants, and `--approve` instead of `--print`.
+   `--approve` turns exactly the draft they were shown into the immutable `authority-v1.md` (with `approved_by`, only
+   `owner` or `owner-direct`, and `approved_at`); without the grants it refuses (`GRANTS_REQUIRED`), and
    grants that would not render exactly that draft are refused (`DRAFT_CHANGED`: print and show it again). The launch refuses without an approved authority
    file; an approved version with the same grants is reused, other grants (or an older file without approval)
    need a new, approved version. It checks the repo folder is trusted (fails closed), runs
@@ -152,7 +192,7 @@ npm test
 
 The self-test from SPEC.md: status helper, leases, decisions, profiles, tuning. No network, no Claude sessions.
 
-## Dry run (costs money: Patrick runs it)
+## Dry run (costs money: The owner runs it)
 
 ```
 npm run dry-run              set up the sample repo and effort, launch the orchestrator

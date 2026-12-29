@@ -1,10 +1,11 @@
 {
   "name": "factory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test \"tests/**/*.test.mjs\"",
-    "dry-run": "node tools/dry-run.mjs"
+    "dry-run": "node tools/dry-run.mjs",
+    "sample": "node tools/sample.mjs"
   }
 }
