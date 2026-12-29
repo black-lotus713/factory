@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Session ids and post-launch checks (D69, Patrick 2026-12-04, from effort first-effort).
+// Session ids and post-launch checks (D69, the owner 2026-12-04, from effort first-effort).
 //
 // `claude --bg --resume <8-char id>` together with flags opened the interactive "Resume session" picker inside the
 // background session, which then blocks forever ("No sessions match"). So everything that resumes passes the FULL
@@ -145,7 +145,7 @@ export function checkSession(ref, { name, waitS = CHECK_WAIT_S, intervalMs = CHE
     const info = a ? { id: a.id, name: a.name, status: a.status, state: a.state, pid: a.pid } : {};
     if (health === 'alive') return { ok: true, health, ...info, reason: null };
     if (health === 'blocked') {
-      return { ok: false, health, ...info, reason: `listed status ${a.status ?? '-'}, state ${a.state ?? '-'}: waiting inside a tool or picker for a human; it hears nobody. Not retried: tell Patrick (claude attach ${a.name ?? ref})` };
+      return { ok: false, health, ...info, reason: `listed status ${a.status ?? '-'}, state ${a.state ?? '-'}: waiting inside a tool or picker for a human; it hears nobody. Not retried: tell the owner (claude attach ${a.name ?? ref})` };
     }
     last = { health, ...info, reason: a ? `listed status ${a.status ?? '-'}${a.pid ? `, pid ${a.pid} not running` : ''}` : 'not listed' };
     if (Date.now() >= deadline) return { ok: false, ...last };

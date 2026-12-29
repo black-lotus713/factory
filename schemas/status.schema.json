@@ -76,7 +76,7 @@
   },
   "$defs": {
     "sessionCategory": {
-      "description": "Categories a session may hold: base A-J and N, or a repo category id (O-Z, OO-ZZ). K, L and M are Patrick-only, always.",
+      "description": "Categories a session may hold: base A-J and N, or a repo category id (O-Z, OO-ZZ). K, L and M are owner-only, always.",
       "anyOf": [
         { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "N"] },
         { "type": "string", "pattern": "^[O-Z]{1,2}$" }
@@ -90,7 +90,7 @@
     },
     "state": {
       "enum": ["launching", "planning", "building", "checking", "waiting_resource", "waiting_decision",
-               "held_for_patrick", "blocked_env", "ready_for_integration", "escalated", "done", "failed",
+               "held_for_owner", "blocked_env", "ready_for_integration", "escalated", "done", "failed",
                "stopped_handoff"]
     },
     "need": {
@@ -98,7 +98,7 @@
       "required": ["id", "kind", "question"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["decision", "resource", "patrick_gate", "env", "unmapped_action"] },
+        "kind": { "enum": ["decision", "resource", "owner_gate", "env", "unmapped_action"] },
         "question": { "type": "string", "minLength": 1 },
         "options": { "type": "array" },
         "recommendation": {},

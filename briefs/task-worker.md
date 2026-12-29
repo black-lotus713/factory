@@ -29,7 +29,7 @@ Follow {{factory_dir}}\skills\worker-session\SKILL.md. If the task has no commit
   127.0.0.1 and use `tools\browser-check.mjs` under A (core brief, "Visual work is checked visually") on your own
   app's port only (the server you started): look at the screenshot, script-check what the plan names. The
   off-host block covers the browser only; your app server stays under the L rules (no off-host calls without a
-  binding or Patrick). No installs or downloads for it; off-host stays blocked;
+  binding or the owner). No installs or downloads for it; off-host stays blocked;
   screenshots stay in {{effort_dir}}\artifacts\{{session_name}}, never committed.
 - When green and pushed: state `ready_for_integration`, send the doorbell it prints, stay idle.
 

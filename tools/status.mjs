@@ -16,7 +16,7 @@ const holdable = (c) => SESSION_CATEGORIES.includes(c) || (typeof c === 'string'
 const LOG_TEXT_MAX = 500;
 
 // Doorbells (D47): only these states send a message to the parent. Progress states are status-file only.
-export const ATTENTION_STATES = Object.freeze(['waiting_decision', 'held_for_patrick', 'blocked_env',
+export const ATTENTION_STATES = Object.freeze(['waiting_decision', 'held_for_owner', 'blocked_env',
   'ready_for_integration', 'escalated', 'failed', 'done', 'stopped_handoff']);
 export const PROGRESS_STATES = Object.freeze(['launching', 'planning', 'building', 'checking', 'waiting_resource']);
 
@@ -133,7 +133,7 @@ export function readLog(statusDir, name) {
   return readJsonl(logFile(statusDir, name));
 }
 
-/** Readable view of a snapshot for Patrick. */
+/** Readable view of a snapshot for the owner. */
 export function formatSnapshot(snap, heartbeat = null) {
   if (!snap) return '(no snapshot)';
   const out = [];
@@ -175,7 +175,7 @@ const USAGE = `usage:
   status.mjs init --role R --parent P --effort E --authority FILE --categories A,B [--name N] [--dir D]
   status.mjs update [--state S] [--next "..."] [--last "..."] [--patch '{json}'] [--name N] [--dir D]
   status.mjs need <kind> --question "..." [--id ID] [--signature "verb target"] [--proposed-category X]
-                  [--state held_for_patrick] [--name N] [--dir D]
+                  [--state held_for_owner] [--name N] [--dir D]
   status.mjs answer <name> <needId> --answer "..." --by WHO [--dir D]
   status.mjs show [<name>] [--dir D] [--json]
   status.mjs doorbell-states
@@ -234,7 +234,7 @@ function main(argv) {
       if (typeof flags['trying-to'] === 'string') need.trying_to = flags['trying-to'];
       const patch = { needs: [...cur.needs, need] };
       if (typeof flags.state === 'string') patch.state = flags.state;
-      else if (need.kind === 'unmapped_action' || need.kind === 'patrick_gate') patch.state = 'held_for_patrick';
+      else if (need.kind === 'unmapped_action' || need.kind === 'owner_gate') patch.state = 'held_for_owner';
       printWithDoorbell(cur, updateStatus(needDir(), name, patch));
       return 0;
     }

@@ -5,7 +5,7 @@
 // name, or `adopt` for adoption), in that branch's own worktree:
 //   <FACTORY_HOME>\efforts\<repo>\<name>\factory-wt
 // The main checkout is never touched (only git's worktree metadata changes). The branch reaches the gate
-// through the integrator (category D) and main only through Patrick's main merge (K).
+// through the integrator (category D) and main only through the owner's main merge (K).
 //
 // commit refuses (non-zero, nothing committed) when:
 //   - the worktree's branch is not `factory/*` (or HEAD is detached);
@@ -21,12 +21,12 @@
 // Concurrent efforts on one repo (D34): every write of a profile version or decisions line in a factory worktree,
 // and every commit here, needs the exclusive machine-wide lease `factory-config:<repo>` (tools/leases.mjs ledger
 // in FACTORY_HOME). `lock` takes it and brings factory/<name> up to date with the gate's `.factory/` (fast-forward,
-// or rebase of commits not yet pushed); a rebase conflict aborts and holds for Patrick (never resolved here).
+// or rebase of commits not yet pushed); a rebase conflict aborts and holds for the owner (never resolved here).
 // `commit --push` releases it after the push; `unlock` releases it when nothing was written.
 //
 // Authority (D35): a commit on factory/<effort> needs the effort's authority file (<effort dir>, the worktree's
 // parent) to state `factory_commit: ["orchestrator"]`, and that newest version must be approved (approved_by/approved_at,
-// D41/D53): an unapproved authority file grants nothing, this right included. factory/adopt (Patrick's tuning step)
+// D41/D53): an unapproved authority file grants nothing, this right included. factory/adopt (the owner's tuning step)
 // has no effort authority.
 //
 // Install mode (D37): the launcher that tools/install.mjs writes into a repo's `.claude/` is the repo's rules (M),
@@ -34,7 +34,7 @@
 // allowlist is exactly `.claude/skills/orchestrate/**` and `.claude/settings.json` (nothing in `.factory/`). Every
 // other guard is the same (factory/* only, never main or the default branch, explicit refspec push, no upstream).
 // A dirty path outside the allowlist anywhere in that worktree refuses the commit. `commit` (the .factory mode)
-// refuses factory/install, and the integrator never merges it: Patrick does.
+// refuses factory/install, and the integrator never merges it: The owner does.
 import path from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -47,7 +47,7 @@ export const BRANCH_PREFIX = 'factory/';
 export const FACTORY_PATH = '.factory';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const PROTECTED = ['main', 'master'];
-/** The branch of the installed launcher (tools/install.mjs); merged only by Patrick. */
+/** The branch of the installed launcher (tools/install.mjs); merged only by the owner. */
 export const INSTALL_BRANCH = 'factory/install';
 /** Install mode's allowlist: exactly these paths (a directory entry ends in '/', and covers everything below it). */
 export const INSTALL_PATHS = Object.freeze(['.claude/skills/orchestrate/', '.claude/settings.json']);
@@ -191,18 +191,18 @@ export function factoryState(wt, { base = 'gate', remote = 'origin' } = {}) {
  * Bring factory/<name> (checked out in wt) up to date with the gate's `.factory/`: nothing to do, a fast-forward,
  * or a rebase of commits not pushed yet. Refuses (nothing changed) when another factory branch is not merged into
  * the gate yet, when pushed commits would have to be rewritten, or the worktree is dirty. A rebase conflict is
- * aborted: REBASE_CONFLICT, hold for Patrick. Returns { action: 'none'|'fast-forward'|'rebase', gate }.
+ * aborted: REBASE_CONFLICT, hold for the owner. Returns { action: 'none'|'fast-forward'|'rebase', gate }.
  */
 export function syncWithGate(wt, { base = 'gate', remote = 'origin' } = {}) {
   wt = path.resolve(wt);
   if (hasRemote(wt, remote)) git(wt, ['fetch', '-q', remote]);
   const { branch, gate, missing, pending } = factoryState(wt, { base, remote });
   if (pending.length) {
-    // Fail closed (D45): name the blocking branch(es) so the orchestrator can tell Patrick which one.
+    // Fail closed (D45): name the blocking branch(es) so the orchestrator can tell the owner which one.
     const branches = [...new Set(pending.map((r) => r.replace('refs/heads/', '').replace(`refs/remotes/${remote}/`, '')))];
     throw codedError('PENDING_FACTORY_MERGE', `blocked by unmerged factory branch${branches.length > 1 ? 'es' : ''} ${branches.join(', ')}: `
       + `${branches.length > 1 ? 'they carry' : 'it carries'} .factory changes not yet in ${base} (refs: ${pending.join(', ')}). Nothing written. `
-      + `The integrator merges ${branches.join(', ')} into ${base} first (or Patrick settles it); then lock again`, { pending, branches });
+      + `The integrator merges ${branches.join(', ')} into ${base} first (or the owner settles it); then lock again`, { pending, branches });
   }
   if (!missing) return { action: 'none', gate };
   if (git(wt, ['status', '--porcelain']).out) {
@@ -221,7 +221,7 @@ export function syncWithGate(wt, { base = 'gate', remote = 'origin' } = {}) {
   if (r.code !== 0) {
     git(wt, ['rebase', '--abort'], { allowFail: true });
     throw codedError('REBASE_CONFLICT', `rebasing ${branch} onto ${base} conflicts inside ${FACTORY_PATH}/; aborted, nothing changed. `
-      + `Never resolved by a session (M): hold for Patrick. ${r.err || r.out}`.trim());
+      + `Never resolved by a session (M): hold for the owner. ${r.err || r.out}`.trim());
   }
   return { action: 'rebase', gate };
 }
@@ -464,9 +464,9 @@ const USAGE = `usage:
         take the exclusive lease factory-config:<repo> for session S (default: FACTORY_SESSION) and bring
         factory/N up to date with the gate's .factory (fast-forward, or rebase of unpushed commits). Needed before
         any growth or adopt write and before commit. Busy, another factory branch not yet merged into the gate,
-        pushed commits to rewrite, or a rebase conflict (aborted: hold for Patrick) => refused, lease released
+        pushed commits to rewrite, or a rebase conflict (aborted: hold for the owner) => refused, lease released
   factory-commit.mjs unlock <repo> --name N --holder S [--home H]
-        release the lease (when nothing was written, or after holding for Patrick)
+        release the lease (when nothing was written, or after holding for the owner)
   factory-commit.mjs commit <repo> --name N --holder S [-m "message"] [--push] [--base gate] [--remote origin] [--home H]
         needs the lease (and, for an effort, an approved newest authority version stating factory_commit: ["orchestrator"]);
         stage .factory only (git add -A -- .factory) in that worktree and commit it on factory/N;
@@ -474,7 +474,7 @@ const USAGE = `usage:
   factory-commit.mjs commit-install <repo> [-m "message"] [--push] [--base main] [--remote origin] [--home H]
         install mode: commit only .claude/skills/orchestrate/** and .claude/settings.json on factory/install
         (worktree <FACTORY_HOME>\\efforts\\<repo>\\install\\factory-wt, from main); anything else dirty refuses.
-        Written by tools/install.mjs; Patrick merges factory/install himself (never the integrator)
+        Written by tools/install.mjs; the owner merges factory/install themselves (never the integrator)
   The <repo> is the main checkout (only git's worktree list changes there). Names: an effort, or "adopt"
   ("install" is install mode's own).`;
 

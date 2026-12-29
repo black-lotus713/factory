@@ -2,7 +2,7 @@
 // npm run dry-run [-- start | check | restart | reset]
 //
 // The manual end-to-end check from SPEC.md. It starts REAL background Claude Code sessions, which COSTS MONEY:
-// Patrick runs it, nobody else. The automated self-test is `npm test`.
+// the owner runs it, nobody else. The automated self-test is `npm test`.
 //
 //   start    (default) set up <FACTORY_HOME>\dryrun\sample-repo (git repo + local bare remote, main and gate; its
 //            one seeding commit carries .claude\settings.json with the heartbeat hooks, D63),
@@ -214,13 +214,13 @@ ready_for_integration, the integrator merges both into the gate, and the orchest
 - Integrator: one, named dryrun-int, Sonnet, effort medium, role integrator, categories A, C, D. Worktree dryrun-int.
   It merges each ready worker branch from origin into gate, runs npm test, and pushes gate. There is no forge here:
   no PRs, no issues to close.
-- The remote is a local bare repo (${REMOTE}); main is Patrick's (K). Nothing leaves the machine.
+- The remote is a local bare repo (${REMOTE}); main is the owner's (K). Nothing leaves the machine.
 - The repo's .factory for this effort is in the factory worktree ${FACTORY_WT} (branch factory/dryrun, started
   from factory/adopt). No growth is expected in this run; if it happens, take the factory-config lease first
   (factory-commit lock, base gate), then commit and push with factory-commit and hand factory/dryrun to the
   integrator as the brief says.
 - Concurrency: at most 3 working sessions (two workers and the integrator).
-- When both items are merged into gate, tell Patrick in one batch and stay idle.
+- When both items are merged into gate, tell the owner in one batch and stay idle.
 
 ## Items
 
@@ -289,13 +289,13 @@ async function setupEffort(orchName) {
 
   await factoryWorktree();
   const { loadProfile, renderAuthority, writeAuthorityVersion, loadAuthority } = await tool('profile.mjs');
-  // Patrick running the dry run is his go on its fixed grants (D41): the version is written approved. An older,
+  // the owner running the dry run is theirs go on its fixed grants (D41): the version is written approved. An older,
   // unapproved version is never launched: it gets a new, approved one.
   const prev = loadAuthority(EFFORT_DIR);
   if (!prev?.approved) {
     const cur = loadProfile(FACTORY_WT);
     const text = renderAuthority(cur.profile, {
-      effort: EFFORT, version: (prev?.version || 0) + 1, grants: GRANTS, profile_version: cur.version, approved_by: 'patrick',
+      effort: EFFORT, version: (prev?.version || 0) + 1, grants: GRANTS, profile_version: cur.version, approved_by: 'owner',
     });
     const w = writeAuthorityVersion(EFFORT_DIR, text);
     log(`authority: ${w.path}`);
@@ -315,7 +315,7 @@ async function launchOrchestrator(orchName, replaces) {
   const auth = loadAuthority(EFFORT_DIR);
   const briefPath = path.join(EFFORT_DIR, 'briefs', `${orchName}.md`);
   writeFileSync(briefPath, await orchestratorBrief(orchName, replaces), 'utf8');
-  writeFileSync(path.join(EFFORT_DIR, 'sessions', `${orchName}.parent`), 'patrick\n', 'utf8');
+  writeFileSync(path.join(EFFORT_DIR, 'sessions', `${orchName}.parent`), 'owner\n', 'utf8');
   mkdirSync(path.join(HOME, 'machine'), { recursive: true });
   const prompt = launchPrompt(orchName, auth.path, briefPath);
   const args = launchArgs({ name: orchName, effortDir: EFFORT_DIR, home: HOME, prompt });

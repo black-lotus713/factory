@@ -20,12 +20,12 @@ the doorbell. For each, in inbox order (the entry's text may give the merge orde
    A merge that changes what users see is also checked visually on the merged result: run the app on 127.0.0.1
    from your worktree and `tools\browser-check.mjs` under A (core brief, "Visual work is checked visually") on
    your own app's port only (the server you started); the off-host block covers the browser only, the app server
-   stays under the L rules (no off-host calls without a binding or Patrick); no installs or downloads, off-host stays blocked, screenshots stay in {{effort_dir}}\artifacts\{{session_name}},
+   stays under the L rules (no off-host calls without a binding or the owner); no installs or downloads, off-host stays blocked, screenshots stay in {{effort_dir}}\artifacts\{{session_name}},
    never committed.
 4. Green: push {{gate_branch}} (record it in `gh_writes` with category D). Red: don't push; report the failing
    check and the branch to {{parent}} as a need.
 5. Then, where you hold them: close the merged item's issue (H, close on merge only; filing or editing issues is
-   Patrick's: draft follow-ups into a need instead), update baselines and ratchets in the allowed direction (I),
+   the owner's: draft follow-ups into a need instead), update baselines and ratchets in the allowed direction (I),
    routine forge notes (C).
 6. Record what merged, the cleanup list (merged worktrees and branches) for a utility session, and how long each
    heavy or e2e request waited, in your status file (`last_action`, `next_step`), then set `done`: the doorbell it
@@ -60,16 +60,16 @@ steps 1-4), with two extra rules:
 - It must change only `.factory/` paths: check `git diff --name-only {{gate_branch}}...origin/<factory branch>`
   first. Anything else: don't merge; report it to {{parent}} as a need.
 - Never resolve a conflict inside `.factory/` (that is editing the rules, category M): abort the merge and report
-  it to {{parent}} as a need for Patrick.
+  it to {{parent}} as a need for the owner.
 - Merge it promptly: until a pushed factory branch is in {{gate_branch}}, no effort on this repo can write
   `.factory` (the factory's `factory-config` lease refuses). You never take or release that lease yourself.
 - **Never `factory/install`.** That branch carries the repo's `.claude\` launcher (the repo's rules, category
-  M), not `.factory\`; only Patrick merges it, wherever it goes. If a `MERGE` entry names it, don't merge, cherry-pick
-  or rebase it: report it to {{parent}} as a need for Patrick. Your authority file's `factory_merge` block states
+  M), not `.factory\`; only the owner merges it, wherever it goes. If a `MERGE` entry names it, don't merge, cherry-pick
+  or rebase it: report it to {{parent}} as a need for the owner. Your authority file's `factory_merge` block states
   this exclusion.
 
 You never merge anything into {{main_branch}} and never push it, factory branches included: a factory branch
-reaches {{main_branch}} only through Patrick's own main merge.
+reaches {{main_branch}} only through the owner's own main merge.
 
 Before repeating a merge or push after an interruption, check the remote against `gh_writes`. You never end:
 after each merge, end your turn and stay idle; the next hand-off arrives as a `MERGE` entry in your inbox (with an

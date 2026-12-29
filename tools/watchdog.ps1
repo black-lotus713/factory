@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Factory watchdog: checks that an effort's orchestrator session is alive; restarts it once; else notifies Patrick.
+  Factory watchdog: checks that an effort's orchestrator session is alive; restarts it once; else notifies the owner.
   It is also the usage-limit alarm clock: it holds the effort while the account is limited and resumes it after.
 
 .DESCRIPTION
@@ -17,13 +17,13 @@
     no "died again" alert. The first tick after resets_at + 2 min resumes the orchestrator with
     `claude --bg --resume <id>` (no flags, same id) and the usage-limit wake prompt (it runs its restart protocol,
     which resumes its stopped sessions), marks the effort woken (the hold file goes once every held effort woke)
-    and notifies Patrick. A wake that fails with the limit message again re-holds with the new reset time.
+    and notifies the owner. A wake that fails with the limit message again re-holds with the new reset time.
     With no reset time known, each tick re-checks the logs and, when the orchestrator is gone, probes with the
     same resume; the hold ends when the probe works or activity comes back.
   - Alive (status busy or idle): nothing to do.
   - Waiting inside a tool for a human (status waiting / state blocked): notify; it is unreachable.
   - Gone: restart it ONCE with `claude --bg --resume <id>` (no flags, so it keeps its id). If that fails, or the
-    orchestrator has been restarted by the watchdog before and died again, notify Patrick instead. A restart that
+    orchestrator has been restarted by the watchdog before and died again, notify the owner instead. A restart that
     fails with a usage-limit message holds instead (and does not count as the one restart).
   - Every resume (restart, wake, probe) passes the FULL session id (D69): state.md keeps the short id `claude --bg`
     printed, and tools/agents.mjs resolves it against the listing (by id prefix and name; not found or ambiguous =>
@@ -31,9 +31,9 @@
     the background session forever. After every resume the listing is read again: blocked (status waiting or
     state blocked) is a failure, notified once and never retried.
   Its own record is <EffortDir>\watchdog.json (restarts and notifications); its log is <EffortDir>\watchdog.log.
-  To re-arm the one restart after Patrick has dealt with a failure, delete watchdog.json.
+  To re-arm the one restart after the owner has dealt with a failure, delete watchdog.json.
   To drop a usage hold by hand: node C:\factory\tools\usage-limit.mjs hold clear
-  The script never registers itself. Example registration (run by Patrick, once per effort):
+  The script never registers itself. Example registration (run by the owner, once per effort):
 
   # $effort   = 'C:\factory-home\efforts\my-app\phase-3'
   # $action   = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\factory\tools\watchdog.ps1 -EffortDir $effort"
@@ -41,8 +41,8 @@
   # $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable
   # Register-ScheduledTask -TaskName 'factory-watchdog-my-app-phase-3' -Action $action -Trigger $trigger -Settings $settings
   #
-  # It must run as Patrick, only when he is logged on (the default above), so that `claude` and `node` are on PATH
-  # and the notification reaches his desktop. Remove it with: Unregister-ScheduledTask -TaskName '...' -Confirm:$false
+  # It must run as the owner, only when they are logged on (the default above), so that `claude` and `node` are on PATH
+  # and the notification reaches their desktop. Remove it with: Unregister-ScheduledTask -TaskName '...' -Confirm:$false
 
 .PARAMETER EffortDir
   The effort folder, e.g. C:\factory-home\efforts\my-app\phase-3.
@@ -77,7 +77,7 @@ $restartPrompt = 'Watchdog restart: you were stopped. Run the restart protocol i
 # The wake prompt is self-contained (D66): an orchestrator launched before D66 runs on a brief rendered at its launch,
 # without the interrupted-child step, so the prompt spells that step out. The quoted child message comes last.
 $wakePrompt = 'Watchdog wake: a usage limit stopped every session of this effort and has reset now. Run the restart protocol in your brief now, with this addition. ' +
-  "A child that is missing, stopped by the limit, gets the missing-session policy in your brief: claude --bg --resume with its FULL id and no flags, never the short id, its inbox rung after. Get the full id with node $agentsTool resolve and the child id and --name and the child name, and right after the resume run node $agentsTool check with the full id: blocked or gone goes to Patrick, never retried. " +
+  "A child that is missing, stopped by the limit, gets the missing-session policy in your brief: claude --bg --resume with its FULL id and no flags, never the short id, its inbox rung after. Get the full id with node $agentsTool resolve and the child id and --name and the child name, and right after the resume run node $agentsTool check with the full id: blocked or gone goes to the owner, never retried. " +
   'A child that is listed idle in a working state, launching, planning, building or checking, not final and not holding, whose heartbeat file is older than 20 minutes was interrupted: ' +
   'send it this exact text, which is the rest of this prompt: You were interrupted. Re-read your status file and inbox, then carry on.'
 
@@ -334,7 +334,7 @@ if ($null -ne $hs -and $null -ne $hs.hold -and $hs.held_effort) {
   if ($probe) { $w = Invoke-UsageLimit @('hold', 'woken', '--effort', $EffortDir, '--lifted') } else { $w = Invoke-UsageLimit @('hold', 'woken', '--effort', $EffortDir) }
   Write-WatchLog "${what}: orchestrator resumed; effort woken (hold cleared: $($w.cleared))"
   # Right after the resume (D69): blocked (waiting in a tool or the resume picker) or gone is a failure. Report it
-  # once; never resume again from here (a blocked one is left to Patrick; a gone one gets the normal path's one restart).
+  # once; never resume again from here (a blocked one is left to the owner; a gone one gets the normal path's one restart).
   Start-Sleep -Seconds $WaitSeconds
   try { $agent = Get-Orchestrator $name $id } catch { $agent = $null }
   $after = Test-Alive $agent
@@ -416,7 +416,7 @@ try { $agent = Get-Orchestrator $name $id } catch { $agent = $null }
 $health = Test-Alive $agent
 Write-WatchLog "after restart: $health"
 if ($health -eq 'blocked') {
-  # D69: the same key as the main path's blocked notice, so Patrick gets one notification, and no further resume.
+  # D69: the same key as the main path's blocked notice, so the owner gets one notification, and no further resume.
   Send-NotificationOnce $record $id 'blocked' "Watchdog restarted orchestrator $name ($id) but it is blocked, waiting in a tool or picker; it hears nobody. Not retried. Attach: claude attach $name"
   exit 1
 }

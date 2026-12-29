@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Adopt a working repo for the factory (the tune-categories step).
-// 1. Scan the repo (tools/scan.mjs). 2. Draft bindings, resources, patrick_only, checks.
+// 1. Scan the repo (tools/scan.mjs). 2. Draft bindings, resources, owner_only, checks.
 // 3. Ask everything not settled, as one batch, until each answer is clear (decisions.resolve:
 //    looked up first, so nothing is asked twice). 4. Record every answer, write the next
 //    profile version only if it changed, and return a readable diff.
-// Settled entries (scan.settled: K/M patrick_only, local A scripts, the default browser-test A binding, D73,
-// whose entries cite `decision: "D73 (Patrick 2026-12-05)"`, D74) are never asked; they fill gaps only, so re-running apply on an older profile adds a newly
+// Settled entries (scan.settled: K/M owner_only, local A scripts, the default browser-test A binding, D73,
+// whose entries cite `decision: "D73 (the owner 2026-12-05)"`, D74) are never asked; they fill gaps only, so re-running apply on an older profile adds a newly
 // settled entry as a new version.
-// K, L and M answers always go to patrick_only, never to bindings; deny answers go to `denied`.
+// K, L and M answers always go to owner_only, never to bindings; deny answers go to `denied`.
 // Env values are never written anywhere (the scanner reads env NAMES only).
-// Repo categories: an answer may define one (`new_category`, Patrick only); it is added to the profile's
+// Repo categories: an answer may define one (`new_category`, the owner only); it is added to the profile's
 // `categories`. adopt never invents one; an answer naming an undeclared, undefined category is unclear.
 // Where (CLI): `apply` works in the factory worktree of branch factory/adopt (factory/<effort> with --effort),
 // created from the gate by tools/factory-commit.mjs, and commits .factory there; the main checkout is untouched.
@@ -19,13 +19,13 @@ import path from 'node:path';
 import { readFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolve as resolveDecision, lookup, signature } from './decisions.mjs';
-import { loadProfile, writeProfileVersion, PATRICK_ONLY, ALL_CATEGORIES, repoCategoryIds } from './profile.mjs';
+import { loadProfile, writeProfileVersion, OWNER_ONLY, ALL_CATEGORIES, repoCategoryIds } from './profile.mjs';
 import { ensureWorktree, commitFactory, factoryWorktreePath, acquireConfigLease, releaseConfigLease } from './factory-commit.mjs';
 import { scanRepo } from './scan.mjs';
 
 export { scanRepo };
 
-const SECTIONS = ['bindings', 'patrick_only', 'denied'];
+const SECTIONS = ['bindings', 'owner_only', 'denied'];
 const HEAVY_RESOURCE = { id: 'heavy', kind: 'counted', slots: 2, description: 'machine-wide heavy check slots' };
 
 // ---------- answers ----------
@@ -70,10 +70,10 @@ function place(profile, section, entry) {
 export function entriesFor(q, d) {
   const out = { section: null, entry: null, resource: null, check: null };
   const base = { verb: q.verb, target: q.target };
-  if (PATRICK_ONLY.includes(d.category)) {
-    // K, L, M: Patrick only whatever the answer says. Never a binding.
-    out.section = 'patrick_only';
-    out.entry = { ...base, category: d.category, reason: `${d.answer === 'deny' ? 'denied for sessions' : 'Patrick only'}: ${[].concat(d.scope).join('; ')}`, decision: d.signature };
+  if (OWNER_ONLY.includes(d.category)) {
+    // K, L, M: The owner only whatever the answer says. Never a binding.
+    out.section = 'owner_only';
+    out.entry = { ...base, category: d.category, reason: `${d.answer === 'deny' ? 'denied for sessions' : 'the owner only'}: ${[].concat(d.scope).join('; ')}`, decision: d.signature };
     return out;
   }
   if (d.answer === 'deny') {
@@ -109,8 +109,8 @@ export function buildProfile(current, scan, decided) {
   delete p.version;
   p.schema = 1;
   p.repo = p.repo || scan.repo;
-  for (const k of ['bindings', 'resources', 'patrick_only', 'checks']) p[k] = Array.isArray(p[k]) ? p[k] : [];
-  // Repo categories Patrick defined in these answers (never invented here).
+  for (const k of ['bindings', 'resources', 'owner_only', 'checks']) p[k] = Array.isArray(p[k]) ? p[k] : [];
+  // Repo categories the owner defined in these answers (never invented here).
   for (const { d } of decided) {
     const nc = d.new_category;
     if (!nc || nc.id !== d.category || repoCategoryIds(p).includes(nc.id)) continue;
@@ -118,7 +118,7 @@ export function buildProfile(current, scan, decided) {
   }
 
   // Settled by base text: K/M always win; local A scripts only fill gaps (never override a decision).
-  for (const e of scan.settled.patrick_only) place(p, 'patrick_only', { ...e });
+  for (const e of scan.settled.owner_only) place(p, 'owner_only', { ...e });
   for (const e of scan.settled.bindings) {
     const s = sigOf(e);
     if (SECTIONS.some((sec) => (p[sec] || []).some((x) => sigOf(x) === s))) continue;
@@ -134,7 +134,7 @@ export function buildProfile(current, scan, decided) {
   if (Array.isArray(p.denied) && !p.denied.length) delete p.denied;
   // Key order as the contract lists it, so files read the same way every time.
   const ordered = {};
-  for (const k of ['schema', 'repo', 'categories', 'bindings', 'resources', 'patrick_only', 'checks', 'role_grants', 'denied']) {
+  for (const k of ['schema', 'repo', 'categories', 'bindings', 'resources', 'owner_only', 'checks', 'role_grants', 'denied']) {
     if (p[k] !== undefined) ordered[k] = p[k];
   }
   return ordered;
@@ -150,7 +150,7 @@ function describe(section, e) {
   const scope = (s) => [].concat(s).join('; ');
   switch (section) {
     case 'bindings': return `${e.category} ${e.verb} ${e.target} (scope: ${scope(e.scope)}${e.lease ? `; lease ${e.lease}` : ''}${e.effort ? `; effort ${e.effort} only` : ''})`;
-    case 'patrick_only': return `${e.category} ${e.verb} ${e.target}${e.reason ? ` (${e.reason})` : ''}`;
+    case 'owner_only': return `${e.category} ${e.verb} ${e.target}${e.reason ? ` (${e.reason})` : ''}`;
     case 'denied': return `${e.category} ${e.verb} ${e.target} (scope: ${scope(e.scope)})`;
     case 'resources': return `${e.id}: ${e.kind}${e.slots ? ` x${e.slots}` : ''}${e.description ? ` (${e.description})` : ''}`;
     case 'checks': return `${e.name}: ${e.command}${e.heavy ? ' [heavy]' : ''}`;
@@ -163,7 +163,7 @@ function describe(section, e) {
 export function diffProfiles(before, after, { from = null, to = null } = {}) {
   const out = [`profile ${from ? `v${from}` : '(none)'} -> ${to ? `v${to}` : '(unchanged)'} for ${after?.repo ?? before?.repo ?? '?'}`];
   let changes = 0;
-  for (const sec of ['categories', 'bindings', 'resources', 'patrick_only', 'checks', 'denied']) {
+  for (const sec of ['categories', 'bindings', 'resources', 'owner_only', 'checks', 'denied']) {
     const a = (before?.[sec] || []).map((e) => describe(sec, e));
     const b = (after?.[sec] || []).map((e) => describe(sec, e));
     const removed = a.filter((x) => !b.includes(x));
@@ -190,7 +190,7 @@ function loadAnswers({ answersFile, answers }) {
   return null;
 }
 
-/** Questions from the scan that have no recorded decision yet (what Patrick will be asked). */
+/** Questions from the scan that have no recorded decision yet (what the owner will be asked). */
 export function pendingQuestions(repoDir, { effort } = {}) {
   const scan = scanRepo(repoDir);
   return { scan, pending: scan.questions.filter((q) => !lookup(repoDir, q.signature, { effort })) };
@@ -212,7 +212,7 @@ export async function adopt(repoDir, opts = {}) {
   const unanswered = [];
   const problems = [];
   const decided = [];
-  const known = repoCategoryIds(cur?.profile); // repo categories declared so far (grows as Patrick defines new ones)
+  const known = repoCategoryIds(cur?.profile); // repo categories declared so far (grows as the owner defines new ones)
 
   for (const q of scan.questions) {
     let first = true;
@@ -232,7 +232,7 @@ export async function adopt(repoDir, opts = {}) {
       }
       decided.push({ q, d });
     } catch (err) {
-      if (!['NO_ANSWER', 'UNCLEAR_ANSWER', 'MISSING_EFFORT', 'MISSING_ANSWERED_BY', 'NOT_PATRICK', 'UNKNOWN_CATEGORY'].includes(err.code)) throw err;
+      if (!['NO_ANSWER', 'UNCLEAR_ANSWER', 'MISSING_EFFORT', 'MISSING_ANSWERED_BY', 'NOT_OWNER', 'UNKNOWN_CATEGORY'].includes(err.code)) throw err;
       unanswered.push(q.signature);
       problems.push({ signature: q.signature, code: err.code, missing: err.missing || [], message: err.message });
     }
@@ -286,9 +286,9 @@ const USAGE = `usage:
                                                     if it changed, print the diff, and commit .factory there with
                                                     tools/factory-commit.mjs (--push: push that branch). Never main.
 
-answers file: { "answered_by": "patrick", "replies": [ { "match": "<substring of signature or question>",
+answers file: { "answered_by": "owner", "replies": [ { "match": "<substring of signature or question>",
                 "replies": [ {"answer":"allow|deny","category":"A".."N","scope":"...","duration":"permanent|effort"}, ...follow-ups ] } ] }
-  A reply may define a repo category (Patrick only; id O-Z, then OO-ZZ, never K/L/M):
+  A reply may define a repo category (the owner only; id O-Z, then OO-ZZ, never K/L/M):
   {"answer":"allow","category":"O","scope":"...","duration":"permanent","new_category":{"id":"O","name":"...","description":"..."}}`;
 
 /** Where adopt reads .factory for read-only commands: the factory worktree if it exists, else the repo. */
@@ -300,22 +300,22 @@ function factoryRoot(repo, name) {
 function printBatch(repo) {
   const { scan, pending } = pendingQuestions(factoryRoot(repo, 'adopt'));
   console.log(`Repo: ${path.resolve(repo)} (${scan.repo})`);
-  console.log(`Settled by the base categories (not asked): ${scan.settled.patrick_only.length} Patrick-only entries`
+  console.log(`Settled by the base categories (not asked): ${scan.settled.owner_only.length} owner-only entries`
     + ` (env var names: ${scan.settled.env_var_names.join(', ') || 'none'}), ${scan.settled.scripts.local.length} local A scripts`
     + ` (${scan.settled.scripts.local.join(', ') || 'none'}), and the default A binding browser-test 127.0.0.1 / localhost`
-    + ' (headless checks of the own app on loopback, tools/browser-check.mjs; each entry cites the decision of Patrick'
-    + ' D73 (2026-12-05), no decisions line; opt out per repo only by his growth answer, a deny; D74).');
+    + ' (headless checks of the own app on loopback, tools/browser-check.mjs; each entry cites the decision of the owner'
+    + ' D73 (2026-12-05), no decisions line; opt out per repo only by their growth answer, a deny; D74).');
   if (!pending.length) {
     console.log('\nNothing to ask: every question has a recorded decision.');
     console.log(`Write/refresh the profile with: node tools/adopt.mjs apply "${repo}"`);
     return 0;
   }
-  console.log(`\nQuestions for Patrick (${pending.length}, one batch). Each needs allow/deny, category, scope and duration:\n`);
+  console.log(`\nQuestions for the owner (${pending.length}, one batch). Each needs allow/deny, category, scope and duration:\n`);
   pending.forEach((q, i) => {
     console.log(`${i + 1}. [${q.signature}] ${q.text}`);
     console.log(`   proposed: ${JSON.stringify(q.proposed)}`);
   });
-  console.log(`\nNext: run the tune-categories skill (skills/tune-categories/SKILL.md). It asks Patrick this batch until`
+  console.log(`\nNext: run the tune-categories skill (skills/tune-categories/SKILL.md). It asks the owner this batch until`
     + ` every answer is clear, writes an answers file, then runs:\n  node tools/adopt.mjs apply "${repo}" --answers <answers.json>`);
   return 0;
 }
@@ -359,7 +359,7 @@ async function main(argv) {
         effort,
         repoName: path.basename(path.resolve(pos[0])),
       });
-      // Recorded answers are committed even when the batch is incomplete: they are Patrick's.
+      // Recorded answers are committed even when the batch is incomplete: they are the owner's.
       c = await commitFactory(wt.worktree, {
         message: `factory: ${name}: ${res.changed ? `profile v${res.version}` : 'decisions'} (${res.status})`,
         push: flags.push === true, remote, base, holder, home,
@@ -371,7 +371,7 @@ async function main(argv) {
     }
     say(c.committed ? `committed ${c.commit.slice(0, 7)} on ${c.branch}: ${c.files.join(', ')}` : `nothing to commit on ${c.branch}`);
     if (c.pushed) say(`pushed ${c.pushed.refspec} to ${c.pushed.remote}`);
-    say(`The integrator may merge ${c.branch} into the gate; it reaches main only by Patrick's main merge.`);
+    say(`The integrator may merge ${c.branch} into the gate; it reaches main only by the owner's main merge.`);
     if (flags.json) {
       const { scan, ...rest2 } = res;
       console.log(JSON.stringify(rest2, null, 2));

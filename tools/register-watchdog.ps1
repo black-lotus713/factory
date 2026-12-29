@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Registers (or removes) the factory watchdog as a scheduled task for one effort: every 10 minutes, as the
-  current user, only while logged on. Run by Patrick. See tools/watchdog.ps1 and docs/design.md section 13.3.
+  current user, only while logged on. Run by the owner. See tools/watchdog.ps1 and docs/design.md section 13.3.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File C:\factory\tools\register-watchdog.ps1 -EffortDir C:\factory-home\efforts\my-app\phase-3

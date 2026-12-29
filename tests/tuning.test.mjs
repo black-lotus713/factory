@@ -58,9 +58,9 @@ test('adopt on the sample repo binds deploy to J, db to an E lease, external hos
 
     // external host -> L (never a session binding with L; validated elsewhere)
     assert.ok(
-      [...profile.bindings, ...profile.patrick_only].some((e) => e.category === 'L'
+      [...profile.bindings, ...profile.owner_only].some((e) => e.category === 'L'
         && JSON.stringify(e).includes('api.example-payments.test')),
-      JSON.stringify({ bindings: profile.bindings, patrick_only: profile.patrick_only }),
+      JSON.stringify({ bindings: profile.bindings, owner_only: profile.owner_only }),
     );
 
     // the deliberately vague postgres answer produced a follow-up

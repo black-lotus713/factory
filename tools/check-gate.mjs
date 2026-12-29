@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// Backstop for D38: was factory/install merged into the gate? (Patrick, 2026-12-03, accepted item 7.)
+// Backstop for D38: was factory/install merged into the gate? (the owner, 2026-12-03, accepted item 7.)
 //
 //   node C:\factory\tools\check-gate.mjs <repo> [--gate gate] [--main main] [--remote origin] [--fetch] [--json]
 //
-// factory/install carries the repo's .claude launcher (category M) and only Patrick merges it, into main. Nothing
+// factory/install carries the repo's .claude launcher (category M) and only the owner merges it, into main. Nothing
 // mechanical stops a session from merging it into the gate, so this check looks at the gate's history:
 //   - install: commits reachable from the gate (local and <remote>/<gate>) that are reachable from factory/install
 //     (local or <remote>/factory/install) but not from main (local or <remote>/<main>): factory/install, or part
 //     of it, was merged into the gate.
 //   - launcher: commits in the gate but not in main that touch .claude/skills/orchestrate/ (catches the same merge
 //     after the factory/install branch is gone, or a hand-copied launcher). No session may write there (M).
-// Exit 0: clean (or no gate yet). Exit 3: ALERT, tell Patrick (only he settles it; nobody reverts on their own).
+// Exit 0: clean (or no gate yet). Exit 3: ALERT, tell the owner (only they settle it; nobody reverts on their own).
 // Exit 1: error. Read-only: never changes a ref (--fetch only fetches).
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -56,10 +56,10 @@ export function checkGate(repo, { gate = 'gate', main = 'main', remote = 'origin
   return { ok: !installCommits.length && !launcherCommits.length, ...r };
 }
 
-/** The alert text for Patrick (empty when ok). */
+/** The alert text for the owner (empty when ok). */
 export function alertText(r, { gate = 'gate' } = {}) {
   if (r.ok) return '';
-  const out = [`ALERT for Patrick: the gate (${r.gate.join(', ')}) contains launcher changes that are not in main.`];
+  const out = [`ALERT for the owner: the gate (${r.gate.join(', ')}) contains launcher changes that are not in main.`];
   if (r.installCommits.length) {
     out.push(`${INSTALL_BRANCH} (or part of it) was merged into ${gate}: ${r.installCommits.length} commit(s) reachable only from ${INSTALL_BRANCH}:`);
     for (const c of r.installCommits.slice(0, 20)) out.push(`  ${c.sha.slice(0, 10)} ${c.subject}`);
@@ -68,8 +68,8 @@ export function alertText(r, { gate = 'gate' } = {}) {
     out.push(`${r.launcherCommits.length} commit(s) in ${gate} but not in main touch ${LAUNCHER_PATH}/:`);
     for (const c of r.launcherCommits.slice(0, 20)) out.push(`  ${c.sha.slice(0, 10)} ${c.subject}`);
   }
-  out.push(`${INSTALL_BRANCH} is the repo's rules (category M): only Patrick merges it, into main. No session reverts or`);
-  out.push(`rewrites ${gate} on its own; hold further merges into ${gate} until Patrick decides.`);
+  out.push(`${INSTALL_BRANCH} is the repo's rules (category M): only the owner merges it, into main. No session reverts or`);
+  out.push(`rewrites ${gate} on its own; hold further merges into ${gate} until the owner decides.`);
   return out.join('\n');
 }
 
@@ -89,7 +89,7 @@ function main(argv) {
   const str = (k) => (typeof flags[k] === 'string' ? flags[k] : undefined);
   if (!pos[0]) {
     console.error('usage: check-gate.mjs <repo> [--gate gate] [--main main] [--remote origin] [--fetch] [--json]\n'
-      + '  exit 0 clean, 3 ALERT (factory/install merged into the gate: tell Patrick), 1 error');
+      + '  exit 0 clean, 3 ALERT (factory/install merged into the gate: tell the owner), 1 error');
     return argv.length ? 2 : 0;
   }
   const gate = str('gate') || 'gate';

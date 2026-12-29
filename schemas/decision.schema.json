@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "factory/decision.schema.json",
   "title": "One line of <repo>/.factory/decisions.jsonl",
-  "description": "A clear answer from Patrick: allow/deny, category, scope, duration. Effort-scoped answers only match their effort but stay as history. The category is a base letter A-N or a repo category id (O-Z, OO-ZZ); an answer may define a new repo category with new_category (Patrick only; tools/decisions.mjs checks that it is declared or defined).",
+  "description": "A clear answer from the owner: allow/deny, category, scope, duration. Effort-scoped answers only match their effort but stay as history. The category is a base letter A-N or a repo category id (O-Z, OO-ZZ); an answer may define a new repo category with new_category (the owner only; tools/decisions.mjs checks that it is declared or defined).",
   "type": "object",
   "required": ["signature", "question", "answer", "category", "scope", "duration", "answered_by", "answered_at"],
   "properties": {

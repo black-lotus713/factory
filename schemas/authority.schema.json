@@ -32,15 +32,15 @@
       "items": { "const": "orchestrator" }
     },
     "factory_merge": {
-      "description": "The integrator's right to merge factory branches into the gate: factory/* whose change is all .factory/, never factory/install (the repo's .claude launcher, category M, merged only by Patrick). Exactly this value.",
+      "description": "The integrator's right to merge factory branches into the gate: factory/* whose change is all .factory/, never factory/install (the repo's .claude launcher, category M, merged only by the owner). Exactly this value.",
       "const": { "integrator": { "branches": ["factory/*"], "except": ["factory/install"], "paths": [".factory/"] } }
     },
     "approved_by": {
-      "description": "Who approved this version (start-effort --approve after Patrick's go; growth: Patrick's recorded answer, D25). Only patrick or patrick-direct (D53). Together with approved_at; a file without both is a draft or an older file and is never launched.",
-      "enum": ["patrick", "patrick-direct"]
+      "description": "Who approved this version (start-effort --approve after the owner's go; growth: The owner's recorded answer, D25). Only owner or owner-direct (D53). Together with approved_at; a file without both is a draft or an older file and is never launched.",
+      "enum": ["owner", "owner-direct"]
     },
     "approved_decision": {
-      "description": "For a version approved through growth (Patrick's recorded answer, D25): the decisions.jsonl line holding that answer, as sha256:<hash of the line text>. Checked by profile.mjs writeGrowthAuthority (D54).",
+      "description": "For a version approved through growth (the owner's recorded answer, D25): the decisions.jsonl line holding that answer, as sha256:<hash of the line text>. Checked by profile.mjs writeGrowthAuthority (D54).",
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
     },

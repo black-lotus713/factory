@@ -2,34 +2,34 @@
 // Repo profiles (<repo>/.factory/profile-vN.yaml) and effort authority files (authority-vN.md).
 // Both are immutable per version: a change is a new file, and every dir holding -vN files keeps
 // versions.json { file: sha256 } so an edited or missing version is detected.
-// K, L and M are Patrick-only, always: no binding, role grant or authority grant can carry them.
+// K, L and M are owner-only, always: no binding, role grant or authority grant can carry them.
 // Repo categories (profile `categories`, ids O-Z then OO-ZZ) are an additive, always-grantable layer that
-// only Patrick's answers create; they are never K, L, M or a base letter.
+// only the owner's answers create; they are never K, L, M or a base letter.
 // Authority files also state `factory_commit: ["orchestrator"]`: the orchestrator alone may commit and push the
 // effort's factory/* branch through tools/factory-commit.mjs. Not a category; no other role may hold it.
 // And they state the integrator's factory-branch merge right (`factory_merge`): factory/* into the gate, `.factory/`
-// paths only, EXCEPT factory/install (the repo's .claude launcher, category M), which only Patrick merges.
+// paths only, EXCEPT factory/install (the repo's .claude launcher, category M), which only the owner merges.
 // Approval (D41): renderAuthority without approved_by/approved_at renders a DRAFT text (start-effort keeps it as
 // authority-vN.draft.md, not a version, not hashed); approveAuthorityText adds both fields and only that text is
 // launched. validateAuthority accepts text without them (older files and drafts) but reports approved: false.
-// approved_by is only ever `patrick` or `patrick-direct` (D53). A version approved through growth (Patrick's recorded
+// approved_by is only ever `owner` or `owner-direct` (D53). A version approved through growth (the owner's recorded
 // answer, D25) also names that answer: `approved_decision: "sha256:<hash of the decisions.jsonl line>"`, and
-// writeGrowthAuthority checks the line exists, was answered by Patrick and matches the change (D54).
+// writeGrowthAuthority checks the line exists, was answered by the owner and matches the change (D54).
 import path from 'node:path';
 import { readFileSync, readdirSync, existsSync, mkdirSync, openSync, writeSync, closeSync, fsyncSync, writeFileSync, unlinkSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteJson, readJson, sha256, codedError, retrySharing } from './lib/fsutil.mjs';
 import { validate, loadSchema } from './lib/jsonschema.mjs';
 import { parse as parseYaml, stringify as stringifyYaml } from './lib/yaml.mjs';
-import { signature, isRepoCategoryId, PATRICK_ANSWERERS, findDecisionByRef, DECISION_REF_RE } from './decisions.mjs';
+import { signature, isRepoCategoryId, OWNER_ANSWERERS, findDecisionByRef, DECISION_REF_RE } from './decisions.mjs';
 
 export const ALL_CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
-export const PATRICK_ONLY = ['K', 'L', 'M'];
-export const SESSION_CATEGORIES = ALL_CATEGORIES.filter((c) => !PATRICK_ONLY.includes(c));
+export const OWNER_ONLY = ['K', 'L', 'M'];
+export const SESSION_CATEGORIES = ALL_CATEGORIES.filter((c) => !OWNER_ONLY.includes(c));
 /** The only role an authority file may name in `factory_commit` (commit + push factory/* via factory-commit.mjs). */
 export const FACTORY_COMMIT_ROLES = Object.freeze(['orchestrator']);
-/** The only values approved_by may hold (D53): Patrick, or Patrick answering directly in a session. */
-export const APPROVERS = Object.freeze([...PATRICK_ANSWERERS]);
+/** The only values approved_by may hold (D53): The owner, or the owner answering directly in a session. */
+export const APPROVERS = Object.freeze([...OWNER_ANSWERERS]);
 
 /** Does this authority data give the orchestrator the factory-commit right? (Not a category; implies none.) */
 export function hasFactoryCommitRight(data) {
@@ -38,7 +38,7 @@ export function hasFactoryCommitRight(data) {
 }
 /**
  * The integrator's gate-merge right for factory branches (D38): factory/* only if the change is all `.factory/`,
- * and never factory/install (the installed launcher is the repo's rules, M: Patrick merges it himself).
+ * and never factory/install (the installed launcher is the repo's rules, M: The owner merges it themselves).
  * The only value an authority file may carry under `factory_merge`.
  */
 export const FACTORY_MERGE = Object.freeze({
@@ -88,13 +88,13 @@ export function validateProfile(p) {
   const grantable = (c) => SESSION_CATEGORIES.includes(c) || declared.has(c);
   // Explicit K/L/M checks, independent of the schema file; unknown categories fail too.
   (Array.isArray(p.bindings) ? p.bindings : []).forEach((b, i) => {
-    if (PATRICK_ONLY.includes(b?.category)) errors.push(`/bindings/${i}: ${b.category} is Patrick-only and can never be bound for sessions`);
+    if (OWNER_ONLY.includes(b?.category)) errors.push(`/bindings/${i}: ${b.category} is owner-only and can never be bound for sessions`);
     else if (!grantable(b?.category)) errors.push(`/bindings/${i}: unknown category ${JSON.stringify(b?.category)} (not A-J, N or a declared repo category)`);
   });
   if (p.role_grants && typeof p.role_grants === 'object') {
     for (const [role, cats] of Object.entries(p.role_grants)) {
       for (const c of Array.isArray(cats) ? cats : []) {
-        if (PATRICK_ONLY.includes(c)) errors.push(`/role_grants/${role}: ${c} can never be granted to a session`);
+        if (OWNER_ONLY.includes(c)) errors.push(`/role_grants/${role}: ${c} can never be granted to a session`);
         else if (!grantable(c)) errors.push(`/role_grants/${role}: unknown category ${JSON.stringify(c)}`);
       }
     }
@@ -102,8 +102,8 @@ export function validateProfile(p) {
   (Array.isArray(p.denied) ? p.denied : []).forEach((e, i) => {
     if (e && !ALL_CATEGORIES.includes(e.category) && !declared.has(e.category)) errors.push(`/denied/${i}: unknown category ${JSON.stringify(e.category)}`);
   });
-  (Array.isArray(p.patrick_only) ? p.patrick_only : []).forEach((e, i) => {
-    if (e && !PATRICK_ONLY.includes(e.category)) errors.push(`/patrick_only/${i}: only K, L or M belong here, got ${JSON.stringify(e.category)}`);
+  (Array.isArray(p.owner_only) ? p.owner_only : []).forEach((e, i) => {
+    if (e && !OWNER_ONLY.includes(e.category)) errors.push(`/owner_only/${i}: only K, L or M belong here, got ${JSON.stringify(e.category)}`);
   });
   // Resources: unique ids; binding leases must name a declared resource.
   const ids = new Set();
@@ -132,11 +132,11 @@ function matches(entry, sig) {
 }
 
 /**
- * Resolve an action against a profile. Order: patrick_only, denied, bindings. Anything unmatched
+ * Resolve an action against a profile. Order: owner_only, denied, bindings. Anything unmatched
  * holds (fail closed): the session never guesses.
  *
  * Effort-scoped answers expire with the effort: a binding tagged `effort: <name>` only grants when
- * opts.effort equals it (no effort given => it never grants). patrick_only and denied entries narrow,
+ * opts.effort equals it (no effort given => it never grants). owner_only and denied entries narrow,
  * so they apply whatever their effort tag.
  */
 export function bindingApplies(entry, effort) {
@@ -145,8 +145,8 @@ export function bindingApplies(entry, effort) {
 
 export function classify(profile, action, { effort } = {}) {
   const sig = signature(action);
-  const po = (profile?.patrick_only || []).find((e) => matches(e, sig));
-  if (po) return { resolution: 'patrick_only', category: po.category, entry: po, signature: sig };
+  const po = (profile?.owner_only || []).find((e) => matches(e, sig));
+  if (po) return { resolution: 'owner_only', category: po.category, entry: po, signature: sig };
   const dn = (profile?.denied || []).find((e) => matches(e, sig));
   if (dn) return { resolution: 'denied', category: dn.category, entry: dn, signature: sig };
   const b = (profile?.bindings || []).find((e) => bindingApplies(e, effort) && matches(e, sig));
@@ -216,7 +216,7 @@ export function writeProfileVersion(repoDir, profile) {
   if (!v.ok) throw codedError('INVALID_PROFILE', `invalid profile: ${v.errors.join('; ')}`, { errors: v.errors });
   const file = `profile-v${version}.yaml`;
   const text = stringifyYaml(p, {
-    header: `Repo profile v${version} for ${p.repo}. Immutable: a change is a new version, made only by Patrick (category M).\nAnything not bound below is unmapped and holds.`,
+    header: `Repo profile v${version} for ${p.repo}. Immutable: a change is a new version, made only by the owner (category M).\nAnything not bound below is unmapped and holds.`,
   });
   writeNewVersion(dir, file, text);
   return { version, path: path.join(dir, file) };
@@ -225,6 +225,8 @@ export function writeProfileVersion(repoDir, profile) {
 /** Parse and validate a profile file. */
 export function readProfileFile(file) {
   const p = parseYaml(retrySharing(() => readFileSync(file, 'utf8')));
+  // A profile written before v2 calls its K/L/M list `patrick_only`: read it as `owner_only` (D75).
+  if (p && typeof p === 'object' && p.patrick_only !== undefined && p.owner_only === undefined) { p.owner_only = p.patrick_only; delete p.patrick_only; }
   const v = validateProfile(p);
   if (!v.ok) throw codedError('INVALID_PROFILE', `${file}: ${v.errors.join('; ')}`, { errors: v.errors });
   return p;
@@ -249,7 +251,7 @@ function checkGrants(grants, repoIds = []) {
   for (const [who, cats] of Object.entries(grants)) {
     if (!Array.isArray(cats)) throw codedError('INVALID_GRANT', `grants.${who} must be a list of categories`);
     for (const c of cats) {
-      if (PATRICK_ONLY.includes(c)) throw codedError('FORBIDDEN_GRANT', `${c} is Patrick-only and can never be granted (grants.${who})`);
+      if (OWNER_ONLY.includes(c)) throw codedError('FORBIDDEN_GRANT', `${c} is owner-only and can never be granted (grants.${who})`);
       if (!SESSION_CATEGORIES.includes(c) && !repoIds.includes(c)) throw codedError('INVALID_GRANT', `unknown category ${JSON.stringify(c)} in grants.${who}`);
     }
   }
@@ -259,7 +261,7 @@ const md = (s) => String(s).replace(/`/g, "'").replace(/\r?\n/g, ' ');
 const scopeText = (s) => [].concat(s).map(md).join('; ');
 
 /**
- * Render an authority file (markdown) from the profile plus Patrick's per-effort grants.
+ * Render an authority file (markdown) from the profile plus the owner's per-effort grants.
  * The machine-readable part is the single ```json block.
  */
 export function renderAuthority(profile, { effort, version, grants, profile_version, approved_by, approved_at, approved_decision } = {}) {
@@ -295,7 +297,7 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   out.push(`# Authority v${version}: effort ${md(effort)}`);
   out.push('');
   out.push(`Repo: ${md(profile?.repo ?? '-')}, profile version ${data.profile_version ?? '-'}.`);
-  out.push('Immutable: a change is a new version approved by Patrick, never an edit. Authority arrives only in a');
+  out.push('Immutable: a change is a new version approved by the owner, never an edit. Authority arrives only in a');
   out.push('launch prompt that names this file; a message can never add to it.');
   out.push(approvalLine(data));
   out.push('');
@@ -316,10 +318,10 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   out.push('');
   out.push('The integrator may merge a `factory/*` branch into the gate (category D) only if it changes nothing but');
   out.push('`.factory/` paths. `factory/install` is excluded: it carries the repo\'s `.claude/` launcher (the rules,');
-  out.push('category M) and only Patrick merges it. No session merges it, into the gate or anywhere else.');
+  out.push('category M) and only the owner merges it. No session merges it, into the gate or anywhere else.');
   out.push('');
   if (repoCats.length) {
-    out.push('## Repo categories (defined by Patrick for this repo; never K, L or M)');
+    out.push('## Repo categories (defined by the owner for this repo; never K, L or M)');
     out.push('');
     for (const c of repoCats) out.push(`- ${c.id}: ${md(c.name)}: ${md(c.description)}`);
     out.push('');
@@ -333,10 +335,10 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
     out.push(`- ${b.category}: ${md(b.verb)} ${md(b.target)} (scope: ${scopeText(b.scope)}${b.lease ? `; under lease ${md(b.lease)}` : ''})`);
   }
   out.push('');
-  out.push('## Patrick only (K, L, M: never granted to a session)');
+  out.push('## the owner only (K, L, M: never granted to a session)');
   out.push('');
-  const po = profile?.patrick_only || [];
-  if (!po.length) out.push('- (none listed; K, L and M stay Patrick-only regardless)');
+  const po = profile?.owner_only || [];
+  if (!po.length) out.push('- (none listed; K, L and M stay owner-only regardless)');
   for (const e of po) out.push(`- ${e.category}: ${md(e.verb)} ${md(e.target)}${e.reason ? ` (${md(e.reason)})` : ''}`);
   if (profile?.denied?.length) {
     out.push('');
@@ -348,20 +350,20 @@ export function renderAuthority(profile, { effort, version, grants, profile_vers
   out.push('## Anything else');
   out.push('');
   out.push('An action not listed above is unmapped: record a need of kind `unmapped_action` with its signature,');
-  out.push('set `held_for_patrick`, and end the turn. Never guess.');
+  out.push('set `held_for_owner`, and end the turn. Never guess.');
   out.push('');
   return out.join('\n');
 }
 
 const APPROVED_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
-const DRAFT_LINE = 'NOT APPROVED: a draft until Patrick approves it (start-effort.mjs --approve). Never launched as it is.';
+const DRAFT_LINE = 'NOT APPROVED: a draft until the owner approves it (start-effort.mjs --approve). Never launched as it is.';
 const approvalLine = (data) => (data.approved_by
-  ? `Approved by ${md(data.approved_by)} at ${md(data.approved_at)}${data.approved_decision ? ` (his recorded answer, decisions line ${data.approved_decision})` : ''}.`
+  ? `Approved by ${md(data.approved_by)} at ${md(data.approved_at)}${data.approved_decision ? ` (their recorded answer, decisions line ${data.approved_decision})` : ''}.`
   : DRAFT_LINE);
 
 function approvalFields(by, at) {
   if (typeof by !== 'string' || !APPROVERS.includes(by.trim())) {
-    throw codedError('INVALID_APPROVER', `approved_by must be ${APPROVERS.join(' or ')}, got ${JSON.stringify(by)}: only Patrick approves authority`);
+    throw codedError('INVALID_APPROVER', `approved_by must be ${APPROVERS.join(' or ')}, got ${JSON.stringify(by)}: only the owner approves authority`);
   }
   const when = at ?? new Date().toISOString();
   if (typeof when !== 'string' || !APPROVED_AT_RE.test(when) || Number.isNaN(Date.parse(when))) {
@@ -378,10 +380,10 @@ export function isApprovedAuthority(data) {
 
 /**
  * Turn a draft authority text into the approved text: approved_by and approved_at are added to its json block and
- * the draft line becomes "Approved by ...". Everything else stays exactly as Patrick saw it. Refuses text that is
+ * the draft line becomes "Approved by ...". Everything else stays exactly as the owner saw it. Refuses text that is
  * invalid or already approved.
  */
-export function approveAuthorityText(text, { by = 'patrick', at } = {}) {
+export function approveAuthorityText(text, { by = 'owner', at } = {}) {
   const v = validateAuthority(text);
   if (!v.ok) throw codedError('INVALID_AUTHORITY', v.errors.join('; '), { errors: v.errors });
   if (v.data.approved_by !== undefined || v.data.approved_at !== undefined) throw codedError('ALREADY_APPROVED', 'this authority text already carries an approval');
@@ -435,7 +437,7 @@ export function validateAuthority(text) {
   if (data && typeof data.grants === 'object' && data.grants) {
     for (const [who, cats] of Object.entries(data.grants)) {
       for (const c of Array.isArray(cats) ? cats : []) {
-        if (PATRICK_ONLY.includes(c)) errors.push(`/grants/${who}: ${c} is Patrick-only and can never be granted`);
+        if (OWNER_ONLY.includes(c)) errors.push(`/grants/${who}: ${c} is owner-only and can never be granted`);
         else if (!SESSION_CATEGORIES.includes(c) && !(isRepoCategoryId(c) && repoIds.includes(c))) {
           errors.push(`/grants/${who}: unknown category ${JSON.stringify(c)}`);
         }
@@ -516,14 +518,14 @@ export function loadAuthorityDraft(effortDir) {
 
 /**
  * Approve the current draft: write it, with approved_by/approved_at, as the immutable authority-v<N>.md and remove
- * the draft. `expectText`, if given, must equal the draft (CRLF-insensitive): only what Patrick saw is approved.
+ * the draft. `expectText`, if given, must equal the draft (CRLF-insensitive): only what the owner saw is approved.
  */
-export function approveAuthorityDraft(effortDir, { by = 'patrick', at, expectText } = {}) {
+export function approveAuthorityDraft(effortDir, { by = 'owner', at, expectText } = {}) {
   const draft = loadAuthorityDraft(effortDir);
   if (!draft) throw codedError('NO_DRAFT', `no authority draft in ${effortDir} to approve`);
   const lf = (t) => String(t).replace(/\r\n/g, '\n');
   if (expectText !== undefined && lf(expectText) !== lf(draft.text)) {
-    throw codedError('DRAFT_CHANGED', `${draft.path} is not the text expected; show Patrick the current draft and approve again`);
+    throw codedError('DRAFT_CHANGED', `${draft.path} is not the text expected; show the owner the current draft and approve again`);
   }
   const w = writeAuthorityVersion(effortDir, approveAuthorityText(draft.text, { by, at }));
   try { unlinkSync(draft.path); } catch { /* a leftover draft of an existing version is ignored by loadAuthorityDraft */ }
@@ -531,30 +533,30 @@ export function approveAuthorityDraft(effortDir, { by = 'patrick', at, expectTex
 }
 
 /**
- * Growth's approved authority version (D25, D54): Patrick's recorded answer approves it, and the version names that
+ * Growth's approved authority version (D25, D54): The owner's recorded answer approves it, and the version names that
  * answer's decisions.jsonl line (`decision`: sha256:<hash of the line>, growth prints it as decision_ref).
  * Refuses (nothing written) unless:
- *   - by is patrick or patrick-direct;
- *   - the line exists in <repoDir>/.factory/decisions.jsonl (DECISION_NOT_FOUND), was answered_by patrick or
- *     patrick-direct (NOT_PATRICK), is an allow (DECISION_MISMATCH), and an effort-scoped answer is this effort's;
+ *   - by is owner or owner-direct;
+ *   - the line exists in <repoDir>/.factory/decisions.jsonl (DECISION_NOT_FOUND), was answered_by owner or
+ *     owner-direct (NOT_OWNER), is an allow (DECISION_MISMATCH), and an effort-scoped answer is this effort's;
  *   - the current profile holds the binding growth wrote for it (decision = its signature, same category, applying
  *     to this effort), else DECISION_MISMATCH;
  *   - the effort's newest authority version exists and is approved (BASE_NOT_APPROVED), and the new grants are
  *     exactly its grants plus, at most, the decision's category for some roles/sessions: nothing removed, nothing
  *     else added (DECISION_MISMATCH). With nothing added the profile must have moved past that version's.
  */
-export function writeGrowthAuthority(repoDir, effortDir, { effort, grants, by = 'patrick', decision } = {}) {
+export function writeGrowthAuthority(repoDir, effortDir, { effort, grants, by = 'owner', decision } = {}) {
   if (typeof by !== 'string' || !APPROVERS.includes(by)) throw codedError('INVALID_APPROVER', `approved_by must be ${APPROVERS.join(' or ')}, got ${JSON.stringify(by)}`);
   if (typeof decision !== 'string' || !DECISION_REF_RE.test(decision)) {
-    throw codedError('DECISION_REQUIRED', 'an authority version approved by Patrick\'s recorded answer must name its decisions line: --decision sha256:<hash> (growth prints it as decision_ref)');
+    throw codedError('DECISION_REQUIRED', 'an authority version approved by the owner\'s recorded answer must name its decisions line: --decision sha256:<hash> (growth prints it as decision_ref)');
   }
   const cur = loadProfile(repoDir);
   if (!cur) throw codedError('NO_PROFILE', `no profile in ${factoryDir(repoDir)}`);
   const found = findDecisionByRef(repoDir, decision);
   if (!found) throw codedError('DECISION_NOT_FOUND', `no line ${decision} in ${path.join(factoryDir(repoDir), 'decisions.jsonl')}`);
   const d = found.entry;
-  if (!PATRICK_ANSWERERS.includes(d.answered_by)) {
-    throw codedError('NOT_PATRICK', `decisions line ${decision} was answered by ${JSON.stringify(d.answered_by)}, not Patrick: it approves nothing`);
+  if (!OWNER_ANSWERERS.includes(d.answered_by)) {
+    throw codedError('NOT_OWNER', `decisions line ${decision} was answered by ${JSON.stringify(d.answered_by)}, not the owner: it approves nothing`);
   }
   const mismatch = (why) => codedError('DECISION_MISMATCH', `decisions line ${decision} (${d.answer} ${d.category} for "${d.signature}") does not match this change: ${why}`);
   if (d.answer !== 'allow') throw mismatch('it is not an allow');
@@ -608,16 +610,16 @@ const USAGE = `usage:
   profile.mjs validate <repo | profile.yaml>      validate the current profile (or one file) and its versions
   profile.mjs verify <dir>                        check -vN files against versions.json
   profile.mjs classify <repo> <verb> <target...> [--effort E]
-                                                  grantable / patrick_only / denied / hold; a binding
+                                                  grantable / owner_only / denied / hold; a binding
                                                   tagged with an effort grants only under that --effort
   profile.mjs render-authority <repo> --effort E --grants '{"worker":["A","B"]}'
-              [--version N] [--write <effortDir> [--approved-by patrick --decision sha256:<hash>]]
+              [--version N] [--write <effortDir> [--approved-by owner --decision sha256:<hash>]]
                                                   print an authority file; --write keeps it as the DRAFT of the
                                                   next version (authority-vN.draft.md), or, with --approved-by
-                                                  (patrick or patrick-direct; growth: Patrick's recorded answer
+                                                  (owner or owner-direct; growth: The owner's recorded answer
                                                   approves it, D25) and --decision (the decisions.jsonl line holding
                                                   that answer: growth's decision_ref), writes the approved immutable
-                                                  authority-vN.md, after checking the line is his and matches the
+                                                  authority-vN.md, after checking the line is theirs and matches the
                                                   change (D54)
   profile.mjs validate-authority <authority.md>`;
 

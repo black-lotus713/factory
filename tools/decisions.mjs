@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Decisions file: <repo>/.factory/decisions.jsonl, one clear answer from Patrick per line.
+// Decisions file: <repo>/.factory/decisions.jsonl, one clear answer from the owner per line.
 // The orchestrator looks a signature up here before asking, so nothing is asked twice.
 // A clear answer has all four parts: allow/deny, category, scope, duration.
 // The category is a base letter A-N, or a repo category (O-Z, then OO-ZZ) that the repo profile declares or
-// that the answer itself defines with `new_category: { id, name, description }` (Patrick only; never K/L/M).
+// that the answer itself defines with `new_category: { id, name, description }` (the owner only; never K/L/M).
 import path from 'node:path';
 import { readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -15,8 +15,11 @@ export const CATEGORIES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K'
 /** Repo category ids: one or two letters from O to Z (O..Z, then OO..ZZ). Never a base letter, never K/L/M. */
 export const REPO_CATEGORY_RE = /^[O-Z]{1,2}$/;
 export const isRepoCategoryId = (id) => typeof id === 'string' && REPO_CATEGORY_RE.test(id);
-/** Only Patrick creates a repo category: an answer carrying new_category must be answered_by one of these. */
-export const PATRICK_ANSWERERS = ['patrick', 'patrick-direct'];
+/** Only the owner creates a repo category: an answer carrying new_category must be answered_by one of these. */
+export const OWNER_ANSWERERS = ['owner', 'owner-direct'];
+/** Files written before v2 name the owner `patrick`; they are read as `owner` and never rewritten (D75). */
+const V1_NAMES = { patrick: 'owner', 'patrick-direct': 'owner-direct' };
+const fromV1 = (e) => (e && V1_NAMES[e.answered_by] ? { ...e, answered_by: V1_NAMES[e.answered_by] } : e);
 const PARTS = ['answer', 'category', 'scope', 'duration'];
 
 const PART_TEXT = {
@@ -54,7 +57,7 @@ function validPart(part, a, known) {
 function partText(part, known) {
   if (part !== 'category' || !known) return PART_TEXT[part];
   return `the category: a base category letter A to N${known.length ? `, a repo category of this repo (${known.join(', ')})` : ''}, `
-    + 'or a new repo category Patrick defines (new_category: id, name, description)';
+    + 'or a new repo category the owner defines (new_category: id, name, description)';
 }
 
 /**
@@ -105,8 +108,8 @@ export function record(repoDir, { signature: sig, question, answer, answered_by,
   const s = signature(sig);
   if (!s) throw codedError('BAD_SIGNATURE', 'empty signature');
   if (answer.duration === 'effort' && !effort) throw codedError('MISSING_EFFORT', 'an effort-scoped answer needs the effort');
-  if (answer.new_category !== undefined && !PATRICK_ANSWERERS.includes(answered_by)) {
-    throw codedError('NOT_PATRICK', `only Patrick creates a repo category (answered_by ${JSON.stringify(answered_by)})`);
+  if (answer.new_category !== undefined && !OWNER_ANSWERERS.includes(answered_by)) {
+    throw codedError('NOT_OWNER', `only the owner creates a repo category (answered_by ${JSON.stringify(answered_by)})`);
   }
   const { answer: verdict, category, scope, duration, ...extra } = answer;
   const at = now ? new Date(now).toISOString() : new Date().toISOString();
@@ -131,7 +134,7 @@ export function record(repoDir, { signature: sig, question, answer, answered_by,
 
 // ---------- line references (D54) ----------
 // A decisions line is named by the sha256 of its exact text (no line ending): `sha256:<64 hex>`. An authority version
-// approved through growth carries this reference to the line holding Patrick's answer.
+// approved through growth carries this reference to the line holding the owner's answer.
 export const DECISION_REF_RE = /^sha256:[0-9a-f]{64}$/;
 export const decisionLineRef = (lineText) => `sha256:${sha256(String(lineText).replace(/\r$/, ''))}`;
 
@@ -146,7 +149,7 @@ export function findDecisionByRef(repoDir, ref) {
   if (typeof ref !== 'string' || !DECISION_REF_RE.test(ref)) return null;
   for (const line of rawLines(repoDir)) {
     if (decisionLineRef(line) !== ref) continue;
-    try { return { ref, entry: JSON.parse(line), line }; } catch { return null; }
+    try { return { ref, entry: fromV1(JSON.parse(line)), line }; } catch { return null; }
   }
   return null;
 }
@@ -165,7 +168,7 @@ export function refForEntry(repoDir, entry) {
 
 /** All recorded entries (history included). */
 export function readDecisions(repoDir) {
-  return readJsonl(decisionsPath(repoDir));
+  return readJsonl(decisionsPath(repoDir)).map(fromV1);
 }
 
 /** Latest entry for the signature that applies: permanent ones always, effort ones only in their effort. */
@@ -211,7 +214,7 @@ export async function resolve(repoDir, { signature: sig, question, proposed } = 
       const by = reply.answered_by || merged.answered_by || answered_by;
       const { answered_by: _drop, ...answerObj } = merged;
       const entry = record(repoDir, { signature: s, question, answer: answerObj, answered_by: by, profile_version, effort, categories });
-      return { source: 'patrick', entry, asked };
+      return { source: 'owner', entry, asked };
     }
     // Drop invalid values so a follow-up reply that omits them doesn't inherit garbage.
     for (const m of c.missing) delete merged[m];
@@ -252,7 +255,7 @@ const USAGE = `usage:
                 --scope "..." --duration effort|permanent --by WHO [--effort E] [--profile-version N]
                 [--categories O,P] [--new-category '{"id":"O","name":"...","description":"..."}']
                 [--holder S --home FACTORY_HOME]   in a git checkout: S must hold factory-config:<repo> (factory-commit lock)
-  --categories: the repo category ids the profile declares (a new category is defined only by Patrick)
+  --categories: the repo category ids the profile declares (a new category is defined only by the owner)
   decisions.mjs list <repo>
   decisions.mjs signature "<verb>" "<target>"`;
 

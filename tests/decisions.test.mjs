@@ -59,7 +59,7 @@ test('record rejects an unclear answer with a follow-up and appends nothing', as
         signature: 'start postgres',
         question: 'May sessions start the postgres service?',
         answer: { answer: 'allow', category: 'E' },
-        answered_by: 'patrick',
+        answered_by: 'owner',
         profile_version: 1,
         effort: 'e1',
       }),
@@ -82,10 +82,10 @@ test('resolve never asks the same signature twice', async () => {
   try {
     const calls = [];
     const ask = async (q) => { calls.push(q); return clearAnswer(); };
-    const opts = { ask, effort: 'e1', answered_by: 'patrick', profile_version: 1 };
+    const opts = { ask, effort: 'e1', answered_by: 'owner', profile_version: 1 };
 
     const first = await resolve(repo, { signature: 'Start  Postgres', question: 'May sessions start postgres?' }, opts);
-    assert.equal(first.source, 'patrick');
+    assert.equal(first.source, 'owner');
     assert.equal(first.asked, 1);
 
     const second = await resolve(repo, { signature: '  start POSTGRES ', question: 'May sessions start postgres?' }, opts);
@@ -111,14 +111,14 @@ test('resolve asks a follow-up for a vague answer until it is clear', async () =
     const res = await resolve(
       repo,
       { signature: 'run docker compose up db', question: 'May sessions run the db container?' },
-      { ask, effort: 'e1', answered_by: 'patrick', profile_version: 1 },
+      { ask, effort: 'e1', answered_by: 'owner', profile_version: 1 },
     );
     assert.equal(calls.length, 2);
     assert.equal(calls[0].kind, 'question');
     assert.equal(calls[1].kind, 'followup');
     assert.ok(calls[1].missing.includes('scope'));
     assert.ok(calls[1].missing.includes('duration'));
-    assert.equal(res.source, 'patrick');
+    assert.equal(res.source, 'owner');
     assert.equal(res.asked, 2);
 
     const e = res.entry;
@@ -126,7 +126,7 @@ test('resolve asks a follow-up for a vague answer until it is clear', async () =
     assert.equal(e.category, 'E');
     assert.ok(e.scope && e.scope.length > 0);
     assert.equal(e.duration, 'permanent');
-    assert.equal(e.answered_by, 'patrick');
+    assert.equal(e.answered_by, 'owner');
     assert.equal(typeof e.answered_at, 'string');
 
     const all = await readDecisions(repo);
@@ -143,7 +143,7 @@ test('effort-scoped answers match only their effort; permanent ones match any', 
       signature: 'run e2e suite',
       question: 'May sessions run the e2e suite?',
       answer: clearAnswer({ category: 'E', duration: 'effort' }),
-      answered_by: 'patrick',
+      answered_by: 'owner',
       profile_version: 1,
       effort: 'e1',
     });
@@ -151,7 +151,7 @@ test('effort-scoped answers match only their effort; permanent ones match any', 
       signature: 'run lint',
       question: 'May sessions run lint?',
       answer: clearAnswer({ category: 'A', scope: 'own worktree', duration: 'permanent' }),
-      answered_by: 'patrick',
+      answered_by: 'owner',
       profile_version: 1,
       effort: 'e1',
     });

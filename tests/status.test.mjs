@@ -103,7 +103,7 @@ test('answerNeed moves the need into one log line with answered_by', async () =>
     await writeSnapshot(dir, validSnap({ state: 'waiting_decision', needs: [need, other] }));
     assert.equal(rawLogLines(dir).length, 1);
 
-    await answerNeed(dir, NAME, 'n1', { answer: 'Y', answered_by: 'patrick' });
+    await answerNeed(dir, NAME, 'n1', { answer: 'Y', answered_by: 'owner' });
 
     const snap = await readSnapshot(dir, NAME);
     assert.deepEqual(snap.needs.map((n) => n.id), ['n2']);
@@ -112,7 +112,7 @@ test('answerNeed moves the need into one log line with answered_by', async () =>
     assert.equal(last.need.id, 'n1');
     assert.equal(last.need.question, need.question);
     assert.equal(last.answer, 'Y');
-    assert.equal(last.answered_by, 'patrick');
+    assert.equal(last.answered_by, 'owner');
     assert.equal(typeof last.answered_at, 'string');
     assert.ok(!Number.isNaN(Date.parse(last.answered_at)));
   } finally {

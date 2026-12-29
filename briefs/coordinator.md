@@ -50,11 +50,11 @@ down, one `I changed` pass for any number of doorbells up, `I due` at the end of
   `resource` need of your own naming the resource and the worker, and pass each `GRANT` / `REVOKE` that reaches
   your inbox down as an inbox entry to the worker. You never touch the lease ledger yourself.
 - **Decisions:** answer what the spec, code, conventions and recorded decisions settle (an `ANSWER <need id>`
-  inbox entry), log it. Batch everything else, including every `patrick_gate` and `unmapped_action` need, into one
+  inbox entry), log it. Batch everything else, including every `owner_gate` and `unmapped_action` need, into one
   need list of your own (one doorbell up). Relay the answers down as `ANSWER` entries. An answer that implies
   outward actions the worker's categories don't cover (classify each with `profile.mjs classify ... --effort
   {{effort}}`, core brief) is not relayed until those are settled: raise them up as needs in one batch; you never
-  grant anything. A worker waiting on Patrick for more than about an hour stops with a handoff (core brief); check
+  grant anything. A worker waiting on the owner for more than about an hour stops with a handoff (core brief); check
   a held worker before relaying its answer (core brief, "Before relaying an answer to a held child").
 - **Escalation:** a downgraded worker whose status file says `escalated` is resumed as a copy on Opus by you
   (`claude --bg --resume <full id> --model opus` plus its launch prompt, the full id from `agents.mjs resolve`);

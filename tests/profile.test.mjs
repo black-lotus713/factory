@@ -24,7 +24,7 @@ function goodProfile() {
       { id: 'test-db', kind: 'exclusive', description: 'local postgres' },
       { id: 'heavy', kind: 'counted', slots: 2, max_hold_minutes: 60 },
     ],
-    patrick_only: [
+    owner_only: [
       { verb: 'push', target: 'main', category: 'K', reason: 'main branch' },
       { verb: 'call', target: 'payments api', category: 'L' },
     ],
@@ -36,7 +36,7 @@ function goodProfile() {
   };
 }
 
-test('classify: unmapped holds, patrick_only is recognised, bound is grantable, wildcard matches', async () => {
+test('classify: unmapped holds, owner_only is recognised, bound is grantable, wildcard matches', async () => {
   const p = goodProfile();
 
   const unmapped = await classify(p, { verb: 'drop', target: 'production database' });
@@ -44,7 +44,7 @@ test('classify: unmapped holds, patrick_only is recognised, bound is grantable, 
   assert.equal(unmapped.category, null);
 
   const po = await classify(p, { verb: 'push', target: 'main' });
-  assert.equal(po.resolution, 'patrick_only');
+  assert.equal(po.resolution, 'owner_only');
   assert.equal(po.category, 'K');
 
   const bound = await classify(p, { verb: 'Deploy', target: '  Staging App' });
@@ -69,8 +69,8 @@ test('validateProfile: K/L/M can never be granted to sessions', async () => {
   assert.equal((await validateProfile(bindM)).ok, false, 'binding with M');
 
   const poA = goodProfile();
-  poA.patrick_only.push({ verb: 'run', target: 'lint', category: 'A' });
-  assert.equal((await validateProfile(poA)).ok, false, 'patrick_only with A');
+  poA.owner_only.push({ verb: 'run', target: 'lint', category: 'A' });
+  assert.equal((await validateProfile(poA)).ok, false, 'owner_only with A');
 });
 
 test('authority files: K/L/M grants are refused and detected', async () => {

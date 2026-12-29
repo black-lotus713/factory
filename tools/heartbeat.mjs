@@ -12,7 +12,7 @@
 //   1. session_id: the entry whose recorded id (the short id `claude --bg` prints, a prefix of the real id) the
 //      hook's session_id starts with;
 //   2. else cwd: the entry whose recorded cwd (a session's own worktree, <repo>\.claude\worktrees\<name>) is the
-//      hook's cwd or contains it (longest wins). The orchestrator runs in the main checkout, which Patrick's own
+//      hook's cwd or contains it (longest wins). The orchestrator runs in the main checkout, which the owner's own
 //      sessions share, so it is registered without a cwd: only its id identifies it;
 //   3. else FACTORY_SESSION + FACTORY_STATUS_DIR from the environment (manual runs; no launcher sets them);
 //   4. else nothing is written.
@@ -22,7 +22,7 @@
 // Where the hook is installed (D70): a session whose branch is reset to the gate loses the repo-level hook (the
 // gate has no .claude/settings.json), so the recommended place is USER level, ~/.claude/settings.json
 // (`install.mjs --user-heartbeat`), whose commands carry --user-level. It then runs for every Claude Code session
-// on the machine, Patrick's own included; a session that isn't in the registry resolves to nothing and gets no
+// on the machine, the owner's own included; a session that isn't in the registry resolves to nothing and gets no
 // write (step 4 above; the environment step only if FACTORY_SESSION and FACTORY_STATUS_DIR are both set). No
 // double writes: a repo-level invocation (no --user-level) writes nothing when the user-level settings carry a
 // --user-level heartbeat hook for the same event and the same FACTORY_HOME (that one writes instead).

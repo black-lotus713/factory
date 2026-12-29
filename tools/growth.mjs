@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 // Growth: what the orchestrator does with a session's `unmapped_action` need.
-// 1. Classify the signature against the current profile: already bound, Patrick-only or denied
+// 1. Classify the signature against the current profile: already bound, owner-only or denied
 //    => return that (nothing asked, nothing written).
 // 2. Otherwise decisions.resolve: the decisions file is looked up first (never re-asked); if not
-//    found, Patrick is asked until the answer is clear, and the answer is recorded.
+//    found, the owner is asked until the answer is clear, and the answer is recorded.
 // 3. Apply the answer as the next profile version:
-//    K/L/M (allow or deny) => patrick_only, never a binding; deny => denied; allow => a new binding.
+//    K/L/M (allow or deny) => owner_only, never a binding; deny => denied; allow => a new binding.
 //    Growth only adds or narrows: it never edits role_grants or authority files, and never widens
 //    an existing entry. When a binding is added, the orchestrator must render a new authority
 //    version and resume the session as a copy (authority never arrives by message):
-//    `needsNewAuthority: true`. The result's `decision_ref` (sha256 of the decisions.jsonl line holding Patrick's
-//    answer) is what profile.mjs render-authority --approved-by patrick --decision needs (D54).
-//    An answer may carry `new_category: { id, name, description }` (Patrick only): the repo category is added
+//    `needsNewAuthority: true`. The result's `decision_ref` (sha256 of the decisions.jsonl line holding the owner's
+//    answer) is what profile.mjs render-authority --approved-by owner --decision needs (D54).
+//    An answer may carry `new_category: { id, name, description }` (the owner only): the repo category is added
 //    to the profile's `categories` with the entry. Growth never invents a category; a recorded answer naming a
 //    repo category the profile doesn't declare (and doesn't define) holds.
 // Where: <repo> is the directory whose .factory is read and written. During an effort that is the effort's
@@ -25,7 +25,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { resolve as resolveDecision, signature, lookup, refForEntry } from './decisions.mjs';
-import { loadProfile, writeProfileVersion, classify, loadAuthority, PATRICK_ONLY, ALL_CATEGORIES, repoCategoryIds } from './profile.mjs';
+import { loadProfile, writeProfileVersion, classify, loadAuthority, OWNER_ONLY, ALL_CATEGORIES, repoCategoryIds } from './profile.mjs';
 import { assertFactoryBranch, assertConfigLease } from './factory-commit.mjs';
 import { codedError } from './lib/fsutil.mjs';
 
@@ -86,9 +86,9 @@ function questionFor(need, act) {
 
 /**
  * handleUnmapped(repoDir, effortDir, need, { ask, effort, answered_by, session?, role? })
- *   -> { resolution: 'grantable'|'patrick_only'|'denied'|'hold', category, signature, source,
+ *   -> { resolution: 'grantable'|'owner_only'|'denied'|'hold', category, signature, source,
  *        entry, decision, asked, needsNewAuthority, profileVersion, profileChanged, pending?, missing?, followup? }
- * resolution 'hold' + pending: true means Patrick has not answered clearly yet (keep the need open).
+ * resolution 'hold' + pending: true means the owner has not answered clearly yet (keep the need open).
  */
 export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
   const { ask, effort = null, answered_by } = opts;
@@ -115,7 +115,7 @@ export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
     };
   }
 
-  // 2. Decisions file first, then Patrick until clear.
+  // 2. Decisions file first, then the owner until clear.
   const proposedCategory = need.proposed_category ?? need.proposed?.category;
   if (typeof ask === 'function') await guard(); // an answer to record is a decisions-line write
   let r;
@@ -153,9 +153,9 @@ export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
   }
   let section;
   let entry;
-  if (PATRICK_ONLY.includes(d.category)) {
-    section = 'patrick_only';
-    entry = { verb: act.verb, target: act.target, category: d.category, reason: `${d.answer === 'deny' ? 'denied for sessions' : 'Patrick only'}: ${[].concat(d.scope).join('; ')}`, decision: d.signature };
+  if (OWNER_ONLY.includes(d.category)) {
+    section = 'owner_only';
+    entry = { verb: act.verb, target: act.target, category: d.category, reason: `${d.answer === 'deny' ? 'denied for sessions' : 'the owner only'}: ${[].concat(d.scope).join('; ')}`, decision: d.signature };
   } else if (d.answer === 'deny') {
     section = 'denied';
     entry = { verb: act.verb, target: act.target, category: d.category, scope: d.scope, decision: d.signature };
@@ -179,11 +179,11 @@ export async function handleUnmapped(repoDir, effortDir, need, opts = {}) {
 
   await guard();
   const w = writeProfileVersion(repoDir, next);
-  const resolution = section === 'bindings' ? 'grantable' : section === 'denied' ? 'denied' : 'patrick_only';
+  const resolution = section === 'bindings' ? 'grantable' : section === 'denied' ? 'denied' : 'owner_only';
   let needsNewAuthority = false;
   if (resolution === 'grantable') {
     // The profile changed, so the effort's authority must be re-rendered against it; if the session
-    // also lacks the category, the new version must add the grant (Patrick-approved by this answer).
+    // also lacks the category, the new version must add the grant (owner-approved by this answer).
     needsNewAuthority = true;
   }
   return {
@@ -218,7 +218,7 @@ const USAGE = `usage:
   The first argument is the effort's factory worktree (tools/factory-commit.mjs path <repo> --name <effort>);
   a git checkout not on a factory/* branch is refused. Before writing anything, the holder H (your session name;
   default FACTORY_SESSION) must hold factory-config:<repo> (tools/factory-commit.mjs lock); else nothing is written.
-  An answer may define a repo category (Patrick only):
+  An answer may define a repo category (the owner only):
   '{"answer":"allow","category":"O","scope":"...","duration":"permanent","new_category":{"id":"O","name":"...","description":"..."}}'`;
 
 async function main(argv) {

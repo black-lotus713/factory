@@ -2,16 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "factory/profile.schema.json",
   "title": "Repo profile (<repo>/.factory/profile-vN.yaml)",
-  "description": "Per-repo bindings of concrete actions to base categories (and to repo categories the profile declares under categories). Bindings and role grants can never carry K, L or M; patrick_only carries only K, L or M. Anything not bound is unmapped and holds.",
+  "description": "Per-repo bindings of concrete actions to base categories (and to repo categories the profile declares under categories). Bindings and role grants can never carry K, L or M; owner_only carries only K, L or M. Anything not bound is unmapped and holds.",
   "type": "object",
-  "required": ["schema", "repo", "bindings", "resources", "patrick_only", "checks"],
+  "required": ["schema", "repo", "bindings", "resources", "owner_only", "checks"],
   "additionalProperties": false,
   "properties": {
     "schema": { "const": 1 },
     "repo": { "type": "string", "minLength": 1 },
     "version": { "type": "integer", "minimum": 1 },
     "categories": {
-      "description": "Repo categories: an additive layer beyond A-N, created only by Patrick's answer (new_category). Always grantable; never K, L, M or a base letter. tools/profile.mjs also checks ids are unique and that bindings and role grants name only A-J, N or a declared id.",
+      "description": "Repo categories: an additive layer beyond A-N, created only by the owner's answer (new_category). Always grantable; never K, L, M or a base letter. tools/profile.mjs also checks ids are unique and that bindings and role grants name only A-J, N or a declared id.",
       "type": "array",
       "items": {
         "type": "object",
@@ -57,7 +57,7 @@
         "then": { "required": ["slots"] }
       }
     },
-    "patrick_only": {
+    "owner_only": {
       "type": "array",
       "items": {
         "type": "object",
@@ -65,7 +65,7 @@
         "properties": {
           "verb": { "$ref": "#/$defs/word" },
           "target": { "$ref": "#/$defs/word" },
-          "category": { "$ref": "#/$defs/patrickCategory" },
+          "category": { "$ref": "#/$defs/ownerCategory" },
           "reason": { "type": "string" },
           "decision": { "type": "string" }
         }
@@ -111,7 +111,7 @@
       ]
     },
     "sessionCategory": { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "N"] },
-    "patrickCategory": { "enum": ["K", "L", "M"] },
+    "ownerCategory": { "enum": ["K", "L", "M"] },
     "repoCategoryId": { "type": "string", "pattern": "^[O-Z]{1,2}$" },
     "grantableCategory": { "anyOf": [{ "$ref": "#/$defs/sessionCategory" }, { "$ref": "#/$defs/repoCategoryId" }] },
     "category": { "enum": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"] }
