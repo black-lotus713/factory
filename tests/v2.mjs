@@ -16,8 +16,9 @@ const s = JSON.parse(fs.readFileSync(f, 'utf8')); const save = () => fs.writeFil
 const v = (k) => a[a.indexOf(k) + 1]; s.calls.push(a);
 if (a[0] === 'agents') console.log(JSON.stringify(s.agents));
 else if (a[0] === 'stop') { s.agents.find((x) => x.sessionId === a[1]).status = 'stopped'; }
+else if (a.includes('--resume') && s.copy) { const c = s.copy; delete s.copy; const n = 'cc' + String(s.agents.length).padStart(6, '0'); s.agents.push({ sessionId: n + '-0000-4000-8000-000000000000', name: 'a-new-name', status: 'busy', cwd: process.cwd(), startedAt: Date.now() }); console.log(c === 'said' ? 'backgrounded · ' + n + ' · a-new-name' : 'backgrounded'); }
 else if (a.includes('--resume')) { s.agents.find((x) => x.sessionId === v('--resume')).status = 'busy'; console.log('backgrounded'); }
-else { const n = String(s.agents.length + 1).padStart(8, 'a'); const id = n + '-0000-4000-8000-000000000000'; s.agents.push({ sessionId: id, name: v('--name'), status: 'busy' }); console.log('backgrounded · ' + n + ' · ' + v('--name')); }
+else { const n = String(s.agents.length + 1).padStart(8, 'a'); const id = n + '-0000-4000-8000-000000000000'; s.agents.push({ sessionId: id, name: v('--name'), status: 'busy', cwd: process.cwd(), startedAt: Date.now() }); console.log('backgrounded · ' + n + ' · ' + v('--name')); }
 save();`;
 
 export async function world(opts = {}) {
@@ -28,11 +29,11 @@ export async function world(opts = {}) {
   writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${path.join(bin, 'fake.cjs')}" "$@"\n`); chmodSync(path.join(bin, 'claude'), 0o755);
   writeFileSync(path.join(bin, 'claude.cmd'), `@"${process.execPath}" "${path.join(bin, 'fake.cjs')}" %*\r\n`);
   const state = path.join(root, 'claude.json'); writeFileSync(state, '{"calls":[],"agents":[]}');
-  Object.assign(process.env, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_CLAUDE: state, FACTORY_HOME: home, FACTORY_USER_SETTINGS: path.join(root, 'settings.json'),
+  Object.assign(process.env, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_CLAUDE: state, FACTORY_HOME: home, FACTORY_USER_SETTINGS: path.join(root, 'settings.json'), FACTORY_CLAUDE_CONFIG: path.join(root, 'claude-config.json'),
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_NOSYSTEM: '1' });
   delete process.env.FACTORY_SESSION; delete process.env.FACTORY_STATUS_DIR; delete process.env.FACTORY_DIR;
   const T = {};
-  for (const m of ['item', 'gates', 'proof', 'preview', 'ship', 'act', 'approvals', 'guard', 'launch', 'machines', 'tick', 'news', 'cleanup', 'swarm', 'overlap', 'setup', 'profile', 'install', 'wake', 'interview', 'heartbeat', 'status', 'inbox', 'slot', 'watch-prs', 'browser-check', 'remote']) T[m.replace(/-(\w)/g, (_, c) => c.toUpperCase())] = await importTool(`${m}.mjs`);
+  for (const m of ['item', 'gates', 'proof', 'preview', 'ship', 'act', 'approvals', 'guard', 'launch', 'machines', 'tick', 'news', 'cleanup', 'swarm', 'overlap', 'setup', 'profile', 'install', 'wake', 'interview', 'heartbeat', 'status', 'inbox', 'slot', 'watch-prs', 'browser-check', 'remote', 'agents']) T[m.replace(/-(\w)/g, (_, c) => c.toUpperCase())] = await importTool(`${m}.mjs`);
 
   T.install.installUserHeartbeat({ home });
 
@@ -47,7 +48,9 @@ export async function world(opts = {}) {
     return { dir, bare };
   };
   const fake = () => JSON.parse(readFileSync(state, 'utf8'));
-  return { root, home, T, repo, fake, setAgents: (fn) => { const s = fake(); fn(s.agents); writeFileSync(state, JSON.stringify(s)); }, REPO_ROOT,
+  return { root, home, T, repo, fake, copyNext: (how) => { const s = fake(); s.copy = how; writeFileSync(state, JSON.stringify(s)); },
+    trust: (...dirs) => writeFileSync(process.env.FACTORY_CLAUDE_CONFIG, JSON.stringify({ projects: Object.fromEntries(dirs.map((d) => [d.replace(/\\/g, '/'), { hasTrustDialogAccepted: true }])) })),
+    setAgents: (fn) => { const s = fake(); fn(s.agents); writeFileSync(state, JSON.stringify(s)); }, REPO_ROOT,
     done: () => { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }, existsSync, ...opts };
 }
 

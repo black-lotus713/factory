@@ -64,6 +64,9 @@ test('machines: hand out, take, move off a dead machine, and fence the old one',
     assert.equal(sh(api.dir, 'show', 'item/m-e2/work:limit.cjs'), GOOD.api['limit.cjs'].trim(), 'pushed work carried over');
     assert.equal(T.gates.specApproved(home, 'm').ok, true, 'so did the approval');
 
+    assert.equal(T.item.listItems(home).filter((i) => i.id === 'm').length, 1, 'the copy set aside is not a second item'); assert.deepEqual(T.overlap.overlaps(home), []);
+    // The same trouble the laptop had: the owner hears of it here too.
+    await T.tick.tick(home, { launchSession: async () => { throw new Error('open claude once'); } }); assert.deepEqual([...new Set(T.news.allNews(home).filter((n) => /open claude once/.test(n.text)).map((n) => n.machine))], ['lap', 'desk']); fs.rmSync(path.join(home, 'items/m/starts.jsonl'));
     await T.tick.tick(home, ok); assert.equal(launches('m-coord-e2'), 1, 'a moved item gets a new coordinator by itself'); assert.match(readFileSync(path.join(home, 'items/m/briefs/m-coord-e2.md'), 'utf8'), /moved here from another machine/);
 
     // The laptop wakes up: synced, it is fenced by the assignment; still offline, by the git remote.

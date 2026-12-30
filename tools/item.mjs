@@ -5,13 +5,15 @@
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import {
   appendLine, assertName, atomicWriteJson, cli, codedError, existsSync, git, homeDir, isAncestor, list, now, parseArgs, path, print,
-  readConfig, readJson, readJsonl, sha, str, tryGit, writeConfig,
+  readConfig, readJson, readJsonl, repoTrusted, sha, str, trustSteps, tryGit, writeConfig,
 } from './lib/common.mjs';
 import { withLock } from './lib/lock.mjs';
 import { loadSetup } from './setup.mjs';
 
 export const STATES = Object.freeze(['spec', 'building', 'review', 'shipping', 'shipped', 'closed', 'cancelled']);
 export const DONE = Object.freeze(['shipped', 'closed', 'cancelled']);
+/** Ended without shipping, on the owner's word: nothing starts, wakes, or merges it any more. */
+export const isClosed = (item) => ['closed', 'cancelled'].includes(item.state);
 export const itemsDir = (home) => path.join(homeDir(home), 'items');
 export const itemDir = (home, id) => path.join(itemsDir(home), assertName(id, 'item'));
 export const itemFile = (home, id) => path.join(itemDir(home, id), 'item.json');
@@ -21,9 +23,10 @@ export function loadItem(home, id) {
   if (!it) throw codedError('NO_ITEM', `no item ${id} in ${itemsDir(home)}`);
   return it;
 }
+/** Every item, without the copies set aside when a moved item came back to a machine that once had it. */
 export function listItems(home) {
   if (!existsSync(itemsDir(home))) return [];
-  return readdirSync(itemsDir(home)).filter((d) => existsSync(path.join(itemsDir(home), d, 'item.json'))).map((d) => loadItem(home, d));
+  return readdirSync(itemsDir(home)).filter((d) => !/\.before-e\d+-\d+$/.test(d) && existsSync(path.join(itemsDir(home), d, 'item.json'))).map((d) => loadItem(home, d));
 }
 export async function updateItem(home, id, fn) {
   return withLock(`${itemFile(home, id)}.lock`, async () => {
@@ -53,6 +56,12 @@ export function registerRepo(home, name, dir) {
   const cfg = readConfig(home);
   writeConfig(home, { repos: { ...cfg.repos, [name]: main } });
   return { name, dir: main };
+}
+
+/** The same, and what the owner still has to do before sessions can use it. */
+export function registered(home, name, dir) {
+  const r = registerRepo(home, name, dir);
+  return repoTrusted(r.dir) === false ? { ...r, next: trustSteps(r.dir) } : r;
 }
 
 /** Create an item. `repos` are registered names in build order: what others depend on first. */
@@ -114,7 +123,7 @@ export const actionsOf = (home, id) => readJsonl(path.join(itemDir(home, id), 'a
 cli(import.meta.url, 'item', async (argv) => {
   const { pos: [cmd, a, b], flags } = parseArgs(argv);
   const home = str(flags.home);
-  if (cmd === 'repo') { print(registerRepo(home, a, b)); return 0; }
+  if (cmd === 'repo') { print(registered(home, a, b)); return 0; }
   if (cmd === 'create') {
     const machine = str(flags.machine);
     const it = await createItem(home, a, { title: str(flags.title), kind: str(flags.kind), repos: list(flags.repos), source: str(flags.source), text: str(flags.text), machine });
@@ -124,7 +133,11 @@ cli(import.meta.url, 'item', async (argv) => {
   }
   if (cmd === 'show') { const it = loadItem(home, a); print({ ...it, heads: heads(it), sessions: sessionsOf(home, a) }); return 0; }
   if (cmd === 'list') { for (const it of listItems(home)) print(`${it.id}  ${it.state}  [${it.repos.map((r) => r.name).join(', ')}]  on ${it.machine}  ${it.title}`); return 0; }
-  if (cmd === 'state') { print(await setState(home, a, b)); return 0; }
+  if (cmd === 'state') {
+    const it = loadItem(home, a); const { machine } = readConfig(home);
+    if (it.machine !== machine) throw codedError('OTHER_MACHINE', `${a} is on ${it.machine}, which wouldn't hear of it: remote.mjs close ${a} --words "<the owner's>" ends it there`);
+    print(await setState(home, a, b)); return 0;
+  }
   console.error('usage: item.mjs repo <name> <folder>\n       item.mjs create <item> --title T --repos api,ui [--kind bug] [--source ID] [--text T] [--machine M]\n       item.mjs show <item> | list | state <item> <state>   [--home H]');
   return 2;
 });

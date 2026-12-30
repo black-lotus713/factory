@@ -60,7 +60,7 @@ const readJson = (file, fallback) => { try { return JSON.parse(readFileSync(file
 // ---------- trust (spike T1) ----------
 
 /** true / false from ~/.claude.json (the folder or an ancestor accepted the trust prompt); null if unknown. */
-export function isTrusted(dir, { configFile = path.join(os.homedir(), '.claude.json') } = {}) {
+export function isTrusted(dir, { configFile = process.env.FACTORY_CLAUDE_CONFIG || path.join(os.homedir(), '.claude.json') } = {}) {
   const cfg = readJson(configFile, null);
   if (!cfg || typeof cfg.projects !== 'object' || !cfg.projects) return null;
   const norm = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();

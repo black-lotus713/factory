@@ -24,7 +24,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteJson, appendLine, readJson, readJsonl, codedError } from './lib/fsutil.mjs';
 import { withLock } from './lib/lock.mjs';
-import { readSnapshot, formatSnapshot } from './status.mjs';
+import { answerNeed, readSnapshot, formatSnapshot } from './status.mjs';
 import { parseAgents } from './leases.mjs';
 
 export const KINDS = Object.freeze(['ANSWER', 'GRANT', 'REVOKE', 'REBASE', 'PAUSE', 'RESUME', 'ABORT', 'MERGE', 'NEWS']);
@@ -216,7 +216,16 @@ export function ack(effortDir, child, seq, { as } = {}) {
   if (seq <= cur.acked) return { ...cur, changed: false };
   const next = { child, acked: seq, at: new Date().toISOString(), ignored: cur.ignored };
   atomicWriteJson(ackFile(effortDir, child), next);
+  if (existsSync(path.join(effortDir, 'item.json'))) settle(effortDir, child, cur, seq);
   return { ...next, changed: true };
+}
+/** Item sessions (v2): reading the answer to a question closes the question, so nobody is asked it again. */
+function settle(effortDir, child, cur, seq) {
+  const dir = path.join(effortDir, 'status');
+  for (const e of readJsonl(inboxFile(effortDir, child))) {
+    if (e?.kind !== 'ANSWER' || !e.ref || e.seq <= cur.acked || e.seq > seq || cur.ignored.includes(e.seq)) continue;
+    if (readSnapshot(dir, child)?.needs?.some((n) => n.id === e.ref)) answerNeed(dir, child, e.ref, { answer: e.text, answered_by: e.from });
+  }
 }
 
 /**

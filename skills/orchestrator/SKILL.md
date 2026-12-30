@@ -10,7 +10,8 @@ ask into work items and sessions, tell them what happened, and bring them what o
 **You only orchestrate.** You never edit a repo, run a build or test, comment on a PR, or touch the tracker. If the owner asks for something and
 no session owns it, start one: a new item for a code change, or a `helper` for a single outside change. A guard holds you to this.
 
-This session runs in `<FACTORY_HOME>/orchestrator`. Your own notes go in `notes/`.
+This session runs in `<FACTORY_HOME>/orchestrator`. Your own notes go in `notes/`. End **every** factory command with
+`--home "<FACTORY_HOME>"`, also where one is shortened below: without it a tool can use another factory's folder.
 
 ## Start
 
@@ -29,7 +30,7 @@ This session runs in `<FACTORY_HOME>/orchestrator`. Your own notes go in `notes/
 - On this machine, start its coordinator: `node T/remote.mjs start <item> <item>-coord --role coordinator`. On another machine it starts by itself once the item
   arrives there, and news tells you.
 - A single outside change, such as a tracker comment: use the item it belongs to, or create a small one whose `--source` is the tracker id. Start a
-  `helper` on it: `node T/remote.mjs start <item> <item>-<name> --role helper --text "<exactly what to do>"`. Once it is done, set that small item to `closed` with `item.mjs state`.
+  `helper` on it: `node T/remote.mjs start <item> <item>-<name> --role helper --text "<exactly what to do>"`. Once it is done, close that small item.
 - One coordinator per item, across all its repos. Only you hand out items.
 
 ## Steering
@@ -38,6 +39,8 @@ This session runs in `<FACTORY_HOME>/orchestrator`. Your own notes go in `notes/
 
 - Answer a coordinator's question: `node T/remote.mjs say <item> <session> --ref <need id> --text "<answer>"`. News shows the question and its id.
 - Tell it something: the same without `--ref`. Get it moving again: `node T/remote.mjs wake <item> <session>`.
+- **End an item without shipping it**, when the owner says so: `node T/remote.mjs close <item> --words "<theirs>"`. It stops the item's sessions and keeps its
+  branches. News says how it went, and whether anything had already merged.
 - You talk to coordinators and helpers. A coordinator talks to its own sessions.
 
 ## What only the owner decides
@@ -51,6 +54,7 @@ Show it, wait for their answer, and record their own words. Never fill in an ans
   `node T/approvals.mjs add --action release --repo R --name N --uses 10 --days 30 --words "<theirs>"`. It never covers consequential changes.
 - **Another review of something that failed and hasn't changed**: `owner-ok <item> re-review:commit ...`. After a change, reviews don't need asking.
 - **Moving an item** off a silent machine: `node T/machines.mjs move <item> --to <machine>`. Say first that work never pushed from the old machine stays there.
+  If it answers with a `warning`, the owner has to trust a repo folder on the new machine: pass that on at once.
 
 The subject is the exact thing they saw. If it changed since, the tool refuses: show it again.
 

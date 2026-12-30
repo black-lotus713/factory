@@ -2,7 +2,7 @@
 // The factory's heartbeat: one round of everything routine, in plain code and without a model (D81). Every machine
 // runs it in a loop. Each step stands alone, so one failing never stops the rest; a failure becomes news once.
 import { appendFileSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { atomicWriteJson, cli, existsSync, factoryDir, homeDir, isPrimary, parseArgs, path, print, readConfig, readFileSync, readJson, str } from './lib/common.mjs';
+import { atomicWriteJson, cli, existsSync, factoryDir, homeDir, isPrimary, parseArgs, path, print, readConfig, readFileSync, readJson, str, trustSteps } from './lib/common.mjs';
 import { sha256 } from './lib/fsutil.mjs';
 import { sleep, withLock } from './lib/lock.mjs';
 import { actionsOf, DONE, itemDir, listItems, loadItem, repoOf, sessionsOf } from './item.mjs';
@@ -32,10 +32,12 @@ export async function tick(home, { listing = readListing, wakeSession = wake, la
 }
 async function round(home, { listing, wakeSession, launchSession }) {
   const log = []; const cfg = readConfig(home);
+  // The same trouble after a move, or on another machine, is new: the owner hears of it again.
+  const where = (id) => { try { return id && `${id}.e${loadItem(home, id).epoch}`; } catch { return id; } };
   const step = async (name, fn, item = null) => {
     try { const r = await fn(); if (r) log.push(`${item ? `${item}: ` : ''}${name}: ${typeof r === 'string' ? r : JSON.stringify(r)}`); return r; } catch (err) {
       log.push(`${item ? `${item}: ` : ''}${name} FAILED: ${err.code || ''} ${err.message}`);
-      await tell(home, { kind: 'trouble', item, text: `${name}: ${err.message}`, needs_you: true, key: `trouble:${item}:${name}:${err.code || short(err.message)}:${new Date().toISOString().slice(0, 10)}` });
+      await tell(home, { kind: 'trouble', item, text: `${name}: ${err.message}`, needs_you: true, key: `trouble:${cfg.machine}:${where(item)}:${name}:${err.code || short(err.message)}:${new Date().toISOString().slice(0, 10)}` });
       return null;
     }
   };
@@ -45,7 +47,7 @@ async function round(home, { listing, wakeSession, launchSession }) {
       const r = takeAssigned(home);
       for (const id of r.taken) await tell(home, { kind: 'assigned', item: id, text: `${cfg.machine} has it now` });
       for (const id of r.lost) await tell(home, { kind: 'moved', item: id, text: `moved away from ${cfg.machine}; its sessions here can no longer push` });
-      for (const w of r.waiting) await tell(home, { kind: 'waiting', item: w.item, text: `${cfg.machine} can't take it yet: ${w.why}`, needs_you: true, key: `take:${w.item}:${short(w.why)}` });
+      for (const w of r.waiting) await tell(home, { kind: 'waiting', item: w.item, text: `${cfg.machine} can't take it yet: ${w.why}`, needs_you: true, key: `take:${cfg.machine}:${w.item}:${short(w.why)}` });
       return r.taken.length || r.lost.length ? r : null;
     });
     await step('mail', async () => {
@@ -60,9 +62,9 @@ async function round(home, { listing, wakeSession, launchSession }) {
         }
         if (m.type === 'steer' && m.from === cfg.primary) {
           // Done once: a failure is the orchestrator's to look at, never repeated by itself. An item still on its way waits.
-          try { return await tell(home, { kind: 'steered', item: m.item, text: await perform(home, m, { wakeSession, launchSession }) }); } catch (err) {
+          try { const r = await perform(home, m, { wakeSession, launchSession, listing }); return await tell(home, { kind: 'steered', item: m.item, text: r.text ?? r, needs_you: !!r.needs_you }); } catch (err) {
             if (err.code === 'NO_ITEM') throw err;
-            return tell(home, { kind: 'steered', item: m.item, text: `couldn't ${m.do} ${m.name}: ${err.message}`, needs_you: true });
+            return tell(home, { kind: 'steered', item: m.item, text: `couldn't ${m.do} ${m.name ?? m.item}: ${err.message}`, needs_you: true });
           }
         }
         throw Object.assign(new Error(`unexpected mail ${m.type} from ${m.from}`), { code: 'BAD_MAIL' });
@@ -70,6 +72,7 @@ async function round(home, { listing, wakeSession, launchSession }) {
       for (const f of r.failed) await tell(home, { kind: 'mail', item: f.letter.item ?? null, text: `couldn't act on mail (${f.letter.type}): ${f.why}`, needs_you: true, key: `mail:${f.mail}` });
       return r.done.length ? `${r.done.length} handled` : null;
     });
+    if (isPrimary(cfg)) await step('trust', async () => { for (const m of machines(home)) for (const u of m.untrusted || []) await tell(home, { kind: 'untrusted', text: `${m.machine} can't start sessions for ${u.repo} yet: there, ${trustSteps(u.dir)}`, needs_you: true, key: `untrusted:${m.machine}:${u.repo}:${u.dir}` }); });
     if (isPrimary(cfg)) await step('machines', async () => { for (const m of machines(home)) if (m.silent_minutes > DEAD_MIN && m.items?.length) await tell(home, { kind: 'silent', text: `${m.machine} has been silent for over ${DEAD_MIN} minutes with ${m.items.join(', ')}: move them?`, needs_you: true, key: `silent:${m.machine}:${m.at}` }); });
     else await step('update', () => { const u = update(home); return u.updated ? `now on factory ${u.version}` : null; });
   }
@@ -143,7 +146,7 @@ async function wakeWhere(home, it, agents, wakeSession) {
       if (delivered) { seen[s.name] = st.updated; atomicWriteJson(file, seen); }
     }
     if (inboxState(dir, s.name).unacked > 0) todo.add(s.name);
-    const hit = matchAgents(agents, s.id, { name: s.name }); const alive = hit.some((a) => healthOf(a) === 'alive'); const busy = hit.some((a) => a.status === 'busy');
+    const hit = matchAgents(agents, s.id); const alive = hit.some((a) => healthOf(a) === 'alive'); const busy = hit.some((a) => a.status === 'busy');
     const hb = readJson(path.join(dir, 'status', `${s.name}.heartbeat.json`), null);
     const quiet = (Date.now() - Date.parse([hb?.updated, st?.updated, s.woken, s.launched].filter(Boolean).sort().at(-1) || 0)) / 60000;
     if ((!st || WORKING.includes(st.state)) && quiet > QUIET_MIN && (!alive || !busy)) todo.add(s.name);
