@@ -41,6 +41,8 @@ console.log(`${name} joined ${primary}'s factory (version ${cur.version}). Next,
   1. ${t('install.mjs')} --user-guard --home "${home}"
   2. ${t('install.mjs')} --user-heartbeat --home "${home}"
   3. open claude once in ${home} and accept the trust prompt
-  4. ${t('machines.mjs')} repo <name> <folder>       for each repo it should work on
-  5. ${t('autostart.mjs')} install --home "${home}"
+  4. ${t('machines.mjs')} repo <name> <folder> --home "${home}"
+     for each repo it should work on
+  5. open claude once in each of those repo folders too, and accept the trust prompt: a trusted parent folder isn't enough
+  6. ${t('autostart.mjs')} install --home "${home}"
      keeps the factory's loop running from now on, through restarts`);

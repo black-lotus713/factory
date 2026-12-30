@@ -27,7 +27,7 @@ export function cleanup(home, id, { dryRun = false, listing = readListing } = {}
   const item = loadItem(home, id); const removed = []; const kept = [];
   if (!DONE.includes(item.state)) return { removed, kept: [{ what: id, why: `the item is still ${item.state}` }] };
   let agents = []; if (sessionsOf(home, id).some((s) => s.id)) agents = listAgents(listing());
-  const live = new Set(sessionsOf(home, id).filter((s) => s.id && matchAgents(agents, s.id, { name: s.name }).some((a) => healthOf(a) !== 'gone' && a.status !== 'idle')).map((s) => s.name));
+  const live = new Set(sessionsOf(home, id).filter((s) => s.id && matchAgents(agents, s.id).some((a) => healthOf(a) !== 'gone' && a.status !== 'idle')).map((s) => s.name));
   for (const r of item.repos) {
     const disposable = loadSetup(r.dir).setup.cleanup.disposable;
     const root = path.join(itemDir(home, id), 'trees');

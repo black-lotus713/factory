@@ -3,9 +3,9 @@
 // The session is registered (name, folder, role) BEFORE it starts, so the guard knows it from its first tool call.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
-  assertName, atomicWriteJson, cli, codedError, existsSync, factoryDir, git, homeDir, list, now, parseArgs, path, print, readConfig, readFileSync, sha, str,
+  assertName, atomicWriteJson, cli, codedError, existsSync, factoryDir, git, homeDir, list, now, parseArgs, path, print, readConfig, readFileSync, repoTrusted, sha, str, trustSteps,
 } from './lib/common.mjs';
-import { branchFor, itemDir, loadItem, loadSession, repoOf, sessionsFile } from './item.mjs';
+import { branchFor, isClosed, itemDir, loadItem, loadSession, repoOf, sessionsFile } from './item.mjs';
 import { exportFactory, loadSetup } from './setup.mjs';
 import { loadProfile, renderAuthority, writeAuthorityVersion, loadAuthority } from './profile.mjs';
 import { register, userSettingsPath } from './heartbeat.mjs';
@@ -89,6 +89,7 @@ export async function prepare(home, id, { role, name, parent = 'orchestrator', t
   const item = loadItem(home, id);
   const mine = readConfig(home).machine;
   if (item.machine !== mine) throw codedError('OTHER_MACHINE', `${id} runs on ${item.machine}, not ${mine}: remote.mjs start does it there`);
+  if (isClosed(item)) throw codedError('CLOSED', `${id} is ${item.state}: nothing starts on it`);
   assertGuard();
   const rs = (repos?.length ? repos : item.repos.map((r) => r.name)).map((n) => repoOf(item, n));
   if (role === 'worker' && rs.length !== 1) throw codedError('ONE_REPO', 'a worker builds in one repo: launch one per repo');
@@ -123,7 +124,10 @@ export async function prepare(home, id, { role, name, parent = 'orchestrator', t
 
 export async function launch(home, id, opts) {
   const p = await prepare(home, id, opts);
-  if (!opts.untrustedOk && isTrusted(homeDir(home)) !== true) throw codedError('NOT_TRUSTED', `open claude once in ${homeDir(home)}, accept the trust prompt, exit, and launch again`);
+  if (!opts.untrustedOk && isTrusted(homeDir(home)) !== true) throw codedError('NOT_TRUSTED', `${trustSteps(homeDir(home))}, then launch again`);
+  // A session with no copy of its own is given the repos themselves, and Claude Code refuses those the owner hasn't trusted.
+  const closed = ROLES[opts.role].trees === 'none' ? p.session.repos.map((n) => repoOf(loadItem(home, id), n).dir).filter((d) => repoTrusted(d) === false) : [];
+  if (closed.length) throw codedError('NOT_TRUSTED', `on ${readConfig(home).machine}, ${closed.map(trustSteps).join('; ')}. It starts by itself after that`);
   const r = claude(p.args, { cwd: p.cwd });
   const sid = launchedId(`${r.out}\n${r.err}`);
   if (r.code !== 0 || !sid) throw codedError('LAUNCH_FAILED', `claude --bg failed (exit ${r.code}): ${r.out} ${r.err}`);
@@ -146,7 +150,9 @@ export async function attend(home) {
   atomicWriteJson(file, reg);
   // The skill, with this machine's paths filled in, where a session started in this folder finds it.
   const skill = readFileSync(path.join(factoryDir(), 'skills', 'orchestrator', 'SKILL.md'), 'utf8')
-    .replaceAll('node T/', `node "${path.join(factoryDir(), 'tools').replace(/\\/g, '/')}/`).replace(/(tools\/[\w-]+\.mjs)(?!")/g, '$1"').replaceAll('<FACTORY_HOME>', homeDir(home));
+    // Every command names the home, last, where the guard doesn't mind it: without it a tool would use the default home.
+    .replace(/`node T\/[^`]+/g, (c) => `${c} --home "<FACTORY_HOME>"`)
+    .replaceAll('node T/', `node "${path.join(factoryDir(), 'tools').replace(/\\/g, '/')}/`).replace(/(tools\/[\w-]+\.mjs)(?!")/g, '$1"').replaceAll('<FACTORY_HOME>', homeDir(home).replace(/\\/g, '/'));
   mkdirSync(path.join(dir, '.claude', 'skills', 'orchestrator'), { recursive: true }); mkdirSync(path.join(dir, 'notes'), { recursive: true });
   writeFileSync(path.join(dir, '.claude', 'skills', 'orchestrator', 'SKILL.md'), skill);
   return { name: 'orchestrator', dir };
@@ -156,7 +162,12 @@ export async function attend(home) {
 cli(import.meta.url, 'launch', async (argv) => {
   const { pos: [id], flags } = parseArgs(argv);
   const home = str(flags.home);
-  if (flags.attend) { print(await attend(home)); return 0; }
+  if (flags.attend) {
+    // Run in one factory's orchestrator folder without --home, it would register in the default home instead.
+    const here = path.dirname(process.cwd());
+    if (!home && path.basename(process.cwd()) === 'orchestrator' && existsSync(path.join(here, 'machine')) && path.relative(here, homeDir())) throw codedError('WRONG_HOME', `this folder belongs to ${here}, not ${homeDir()}: add --home "${here}"`);
+    print(await attend(home)); return 0;
+  }
   if (!id || !str(flags.role)) { console.error(`usage: launch.mjs <item> --role R --name <item>-<x> [--parent P] [--repos a,b] [--task T] [--model M] [--tell "<extra instructions>"] [--print] [--home H]\n       launch.mjs --attend    register the attended orchestrator\nroles: ${Object.keys(ROLES).join(', ')}`); return 2; }
   const opts = { role: str(flags.role), name: str(flags.name), parent: str(flags.parent), repos: list(flags.repos), task: str(flags.task), model: str(flags.model), instructions: str(flags.tell) };
   if (flags.print) { const p = await prepare(home, id, opts); print({ command: p.command, cwd: p.cwd, brief: p.brief }); return 0; }

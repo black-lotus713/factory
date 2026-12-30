@@ -16,7 +16,7 @@
 import { copyFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync } from 'node:fs';
 import {
   assertName, atomicWriteJson, cli, codedError, existsSync, factoryDir, git, homeDir, isPrimary, now, parseArgs, path, print, readConfig,
-  readJson, sha, str, writeConfig,
+  readJson, repoTrusted, sha, str, trustSteps, writeConfig,
 } from './lib/common.mjs';
 import { sha256File } from './lib/fsutil.mjs';
 import { branchFor, DONE, itemDir, itemFile, listItems, loadItem } from './item.mjs';
@@ -106,7 +106,8 @@ export function beat(home, extra = {}) {
   const cfg = readConfig(home);
   if (!cfg.share) return null;
   const rec = { machine: cfg.machine, at: now(), primary: isPrimary(cfg), factory: soft(path.join(factoryDir(), 'manifest.json'))?.version ?? null,
-    items: listItems(home).filter((i) => i.machine === cfg.machine && !DONE.includes(i.state)).map((i) => i.id), ...extra };
+    items: listItems(home).filter((i) => i.machine === cfg.machine && !DONE.includes(i.state)).map((i) => i.id),
+    untrusted: Object.entries(cfg.repos).filter(([, d]) => repoTrusted(d) === false).map(([repo, dir]) => ({ repo, dir })), ...extra };
   atomicWriteJson(S(cfg, 'machines', `${cfg.machine}.json`), rec);
   return rec;
 }
@@ -193,7 +194,9 @@ export function move(home, id, to, { release = false } = {}) {
   const rec = { item: id, machine: to, epoch: a.epoch + 1, at: now(), from: existsSync(S(cfg, 'items', id, from, 'item.json')) ? from : a.from, moved_from: a.machine };
   atomicWriteJson(assignmentFile(cfg, id), rec);
   if (to === cfg.machine) takeAssigned(home);
-  return { ...rec, note: `work pushed from ${a.machine} carries over; anything that machine never pushed stays only there` };
+  const uses = (soft(S(cfg, 'items', id, rec.from, 'item.json'))?.repos || []).map((r) => r.name);
+  const closed = (next.untrusted || []).filter((u) => uses.includes(u.repo));
+  return { ...rec, ...(closed.length ? { warning: `it can't start yet: on ${to}, ${closed.map((u) => trustSteps(u.dir)).join('; ')}` } : {}), note: `work pushed from ${a.machine} carries over; anything that machine never pushed stays only there` };
 }
 
 /** Take the items assigned here that this machine doesn't have yet, and let go of those that moved away. */
@@ -281,7 +284,7 @@ cli(import.meta.url, 'machines', async (argv) => {
   if (cmd === 'publish') { print(publish(home)); return 0; }
   if (cmd === 'update') { print(update(home)); return 0; }
   if (cmd === 'move') { print(move(home, a, str(flags.to), { release: flags.release === true })); return 0; }
-  if (cmd === 'repo') { const { registerRepo } = await import('./item.mjs'); print(registerRepo(home, a, b)); return 0; }
+  if (cmd === 'repo') { const { registered } = await import('./item.mjs'); print(registered(home, a, b)); return 0; }
   if (cmd === 'list') { for (const m of machines(home)) print(`${m.machine}${m.primary ? ' (primary)' : ''}  heard from ${m.silent_minutes} min ago  items: ${(m.items || []).join(', ') || 'none'}`); return 0; }
   console.error('usage: machines.mjs share <synced folder> --name <this machine>   first machine: becomes the primary\n       machines.mjs publish | update | list | repo <name> <folder>\n       machines.mjs move <item> --to <machine> [--release]   [--home H]\nA new machine joins with: node <synced folder>/join.mjs --name <machine>');
   return 2;

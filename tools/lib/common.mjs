@@ -1,6 +1,7 @@
 // Shared by the item tools (v2): paths, arguments, git, and shell commands. No dependencies.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { codedError, DEFAULT_HOME, readJson, readJsonl, appendLine, atomicWriteJson } from './fsutil.mjs';
@@ -95,6 +96,17 @@ export function writeConfig(home, patch) {
   atomicWriteJson(configPath(home), c);
   return c;
 }
+/**
+ * Has the owner accepted Claude Code's trust prompt for this repo folder on this machine? Null when that can't be told.
+ * A trusted parent folder isn't enough: a session given the repo is still refused.
+ */
+export function repoTrusted(dir, { configFile = process.env.FACTORY_CLAUDE_CONFIG || path.join(os.homedir(), '.claude.json') } = {}) {
+  let projects = null; try { projects = JSON.parse(readFileSync(configFile, 'utf8')).projects; } catch { /* none, or being written */ }
+  if (!projects || typeof projects !== 'object') return null;
+  const norm = (p) => { const x = path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? x.toLowerCase() : x; };
+  return Object.entries(projects).some(([k, v]) => v?.hasTrustDialogAccepted === true && norm(k) === norm(dir));
+}
+export const trustSteps = (dir) => `open claude once in ${dir}, accept the trust prompt, and exit`;
 export const isPrimary = (cfg) => !cfg.share || cfg.primary === cfg.machine;
 
 export { existsSync, readFileSync, path, codedError, readJson, readJsonl, appendLine, atomicWriteJson };

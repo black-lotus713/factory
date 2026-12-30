@@ -5,7 +5,7 @@
 import {
   changedFiles, cli, codedError, git, globMatch, homeDir, isAncestor, lf, parseArgs, print, readFileSync, remoteSha, shell, str, tryGit,
 } from './lib/common.mjs';
-import { actionsOf, baseOf, branchFor, heads, loadItem, loadSession, logAction, repoOf, setState } from './item.mjs';
+import { actionsOf, baseOf, branchFor, heads, isClosed, loadItem, loadSession, logAction, repoOf, setState } from './item.mjs';
 import { loadAdapter, loadSetup } from './setup.mjs';
 import { mayBuild, ownerApproved } from './gates.mjs';
 import { decide } from './ship.mjs';
@@ -16,17 +16,20 @@ import { assertOwns } from './machines.mjs';
 
 const prOf = (home, id, repo) => actionsOf(home, id).filter((a) => a.action === 'pr-open' && a.repo === repo).at(-1) || null;
 
+function assertOpen(item) { if (isClosed(item)) throw codedError('CLOSED', `${item.id} is ${item.state}: nothing of it ships any more`); }
 /** Every action starts here: the item is this machine's to act on, and the repo is one of its repos. */
-function begin(home, id, repo) {
+function begin(home, id, repo, { closedOk = false } = {}) {
   const item = loadItem(home, id);
   assertOwns(home, item);
+  if (!closedOk) assertOpen(item);
   const r = repoOf(item, repo);
   return { item, r, setup: loadSetup(r.dir, { remote: r.remote }).setup };
 }
 
 /** Push a session's own branch. Never forced, never another branch, never a change to the rules. */
 export async function push(home, id, { by, repo }) {
-  const { item, r, setup } = begin(home, id, repo);
+  // Of a closed item too: that is how work that exists only here is saved.
+  const { item, r, setup } = begin(home, id, repo, { closedOk: true });
   const s = loadSession(home, id, by);
   if (!s || !['worker', 'integrator'].includes(s.role)) throw codedError('NOT_A_WORKER', `${by} doesn't build in this item, so it has nothing to push`);
   const build = mayBuild(home, id);
@@ -106,7 +109,7 @@ async function mergeDirect(home, item, r, setup, head) {
         const res = cmd ? await withSlot(homeDir(home), `${item.id}-merge`, () => shell(cmd, { cwd: dir })) : { code: 0 };
         if (res.code !== 0) throw codedError('MERGE_BROKE_TESTS', `${r.name}: ${cmd} fails once merged into ${target}: ${res.tail}`);
       }
-      assertOwns(home, loadItem(home, item.id));
+      assertOwns(home, loadItem(home, item.id)); assertOpen(loadItem(home, item.id));
       const merged = git(dir, ['rev-parse', 'HEAD']);
       const p = tryGit(dir, ['push', '-q', r.remote, `${merged}:refs/heads/${target}`]);
       if (p.code === 0) return merged;
@@ -139,7 +142,7 @@ export async function merge(home, id, { by, repo }) {
         st.mergeable !== true && (st.mergeable === false ? 'it conflicts' : 'the platform hasn\'t said whether it merges cleanly yet'),
         ...st.checks.filter((c) => c.state !== 'pass').map((c) => `${c.name} is ${c.state}`)].filter(Boolean);
       if (why.length) throw codedError(st.mergeable === false ? 'MERGE_CONFLICT' : 'PR_NOT_READY', `${repo}: ${why.join('; ')}`);
-      assertOwns(home, loadItem(home, id));
+      assertOwns(home, loadItem(home, id)); assertOpen(loadItem(home, id));
       await a.mergePr({ dir: r.dir, pr: pr.pr, head });
     }
     git(r.dir, ['fetch', '-q', r.remote]);
