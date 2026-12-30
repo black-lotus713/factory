@@ -967,7 +967,8 @@ When an effort closes, its folder is archived outside git and only a summary is 
 - **Blocked after a launch or resume (D69):** `agents.mjs check` and the watchdog treat `state: blocked` as a
   failure. The spike (T1) also saw `state: blocked` on a session that had ended its turn with a question, which is
   how factory sessions hold; a resumed session that holds within the check's 15 s would be reported as a failed
-  launch (reported, not retried; the owner looks). Not yet seen in practice.
+  launch (reported, not retried; the owner looks). Version 2 saw it in practice: `wake.mjs` treats only `status: waiting` as
+  a prompt, and wakes a session that is `blocked` because its turn ended.
 - **Liveness by pid (D71):** `agents.mjs check` counts a listed busy/idle session whose `pid` no longer runs as
   gone. Whether a held idle session that "lost its process" still lists a pid, or drops out of the listing, is not
   yet known; both read as gone.

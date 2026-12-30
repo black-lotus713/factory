@@ -52,6 +52,7 @@ test('machines: hand out, take, move off a dead machine, and fence the old one',
     await T.tick.tick(home2); await T.tick.tick(home); assert.ok(T.news.unread(home).news.some((n) => n.kind === 'spec' && n.machine === 'lap'));
     await T.gates.ownerOk(home, 'm', 'spec', { expect: T.gates.subject(home2, 'm', 'spec'), words: 'yes' });
     await T.tick.tick(home2); assert.equal(T.gates.specApproved(home2, 'm').ok, true);
+    assert.match(readFileSync(path.join(home2, 'items/m/inbox/m-coord.jsonl'), 'utf8'), /The owner answered on spec/, 'and its coordinator is told');
     const w2 = { ...w, home: home2 }; const s = await buildIn(w2, 'm', 'api', GOOD.api); await T.tick.tick(home2);
 
     // A live machine keeps its item. A silent one loses it.
@@ -93,6 +94,35 @@ test('waking: a parent hears its child once; busy sessions are left alone; stopp
     w.setAgents((a) => { a.find((x) => x.name === 'k-coord').status = 'idle'; }); await T.tick.tick(home); assert.equal(resumes(), 1, 'told once');
     w.setAgents((a) => { a.find((x) => x.name === 'k-coord').status = 'waiting'; }); st('k-api', 'update', '--last', 'y');
     await T.tick.tick(home); assert.ok(T.news.unread(home).news.some((n) => n.kind === 'stuck' && n.needs_you));
+  } finally { w.done(); }
+});
+
+test('an approval reaches the coordinator that held for it, once', async () => {
+  const w = await world();
+  try {
+    const { T, home } = w; twoRepos(w); T.install.installUserGuard({ home });
+    await T.item.createItem(home, 'a', { title: 'A', repos: ['api'] }); writeSpec(w, 'a');
+    await T.launch.launch(home, 'a', { role: 'coordinator', name: 'a-coord', untrustedOk: true });
+    const idle = () => w.setAgents((a) => { a[0].status = 'idle'; }); const resumes = () => w.fake().calls.filter((c) => c.includes('--resume')).length;
+    idle(); await T.tick.tick(home); assert.equal(resumes(), 0, 'nothing to say yet');
+    await approveSpec(w, 'a'); const log = await T.tick.tick(home); assert.equal(resumes(), 1, log.join('\n'));
+    const box = () => readFileSync(path.join(T.item.itemDir(home, 'a'), 'inbox/a-coord.jsonl'), 'utf8').trim().split('\n'); assert.match(box()[0], /The owner answered on spec/);
+    await T.tick.tick(home); assert.equal(box().length, 1, 'said once'); assert.equal(resumes(), 1, 'and it is busy now');
+  } finally { w.done(); }
+});
+
+test('waking: a turn that ended with a question can be woken, a prompt inside a tool cannot', async () => {
+  const w = await world();
+  try {
+    const { T, home } = w; twoRepos(w); T.install.installUserGuard({ home });
+    await T.item.createItem(home, 'h', { title: 'H', repos: ['api'] }); writeSpec(w, 'h');
+    await T.launch.launch(home, 'h', { role: 'coordinator', name: 'h-coord', untrustedOk: true });
+    const count = (x) => w.fake().calls.filter((c) => c.includes(x)).length; const be = (p) => w.setAgents((a) => { delete a[0].status; Object.assign(a[0], p); });
+    be({ status: 'idle', state: 'blocked' }); assert.equal(T.wake.wake(home, 'h', 'h-coord').woken, true); assert.equal(count('stop'), 1);
+    // Claude Code lets an idle session's process go after a while: the state stays, the status is gone.
+    be({ state: 'blocked' }); assert.equal(T.wake.wake(home, 'h', 'h-coord').woken, true); assert.equal(count('stop'), 1, 'nothing to stop'); assert.equal(count('--resume'), 2);
+    be({ status: 'busy', state: 'blocked' }); assert.equal(T.wake.wake(home, 'h', 'h-coord').busy, true);
+    be({ status: 'waiting', state: 'blocked' }); assert.equal(T.wake.wake(home, 'h', 'h-coord').blocked, true); assert.equal(count('--resume'), 2);
   } finally { w.done(); }
 });
 

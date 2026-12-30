@@ -102,12 +102,13 @@ export function resolveFullId(agents, ref, { name } = {}) {
 }
 
 /**
- * busy/idle => alive; status waiting or state blocked => blocked (inside a tool or a picker, hears nobody);
+ * busy/idle => alive; status waiting or state blocked => blocked (inside a tool or a picker, or its turn ended with
+ * a question: wake.mjs tells them apart), but a busy session is working whatever its last state says;
  * anything else (stopped, done, not listed) => gone. A listed pid that is no longer running => gone.
  */
 export function healthOf(agent, { isAlive = pidAlive } = {}) {
   if (!agent) return 'gone';
-  if (agent.status === 'waiting' || agent.state === 'blocked') return 'blocked';
+  if (agent.status === 'waiting' || (agent.state === 'blocked' && agent.status !== 'busy')) return 'blocked';
   if (agent.status === 'busy' || agent.status === 'idle') {
     if (agent.pid && !isAlive(agent.pid)) return 'gone';
     return 'alive';

@@ -18,7 +18,10 @@ export function wake(home, id, name, { prompt = DEFAULT, listing = readListing, 
   const agents = listAgents(listing());
   const hit = matchAgents(agents, s.id, { name });
   const a = hit.find((x) => healthOf(x) !== 'gone') || hit[0];
-  const health = healthOf(a);
+  // Only `waiting` is a prompt that hears nobody. `blocked` alone is a turn that ended waiting for an answer: its process
+  // is idle, or already gone (then nothing is stopped first).
+  const stuck = (x) => x?.status === 'waiting';
+  const health = stuck(a) ? 'blocked' : healthOf({ ...a, state: undefined });
   if (health === 'blocked') return { woken: false, blocked: true, why: `${name} is waiting for a person inside a tool: claude attach ${name}` };
   if (a?.status === 'busy' && health === 'alive') return { woken: false, busy: true, why: 'busy: it reads its inbox at its next step' };
   const log = path.join(itemDir(home, id), 'wakes.jsonl');
@@ -29,7 +32,8 @@ export function wake(home, id, name, { prompt = DEFAULT, listing = readListing, 
   const r = claude(['--bg', '--resume', full, prompt], { cwd: s.cwd });
   if (r.code !== 0) throw codedError('RESUME_FAILED', `claude --bg --resume ${full}: ${r.err || r.out}`);
   const c = check(full, { name });
-  if (!c.ok) throw codedError('NOT_ALIVE', `${name} didn't come back: ${c.reason}`);
+  // Back to waiting for an answer already is fine: it ran.
+  if (!c.ok && (c.health !== 'blocked' || stuck(c))) throw codedError('NOT_ALIVE', `${name} didn't come back: ${c.reason}`);
   atomicWriteJson(sessionsFile(home, id, name), { ...s, woken: now() });
   return { woken: true, id: full };
 }
