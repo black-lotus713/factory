@@ -66,7 +66,9 @@ export const changedFiles = (cwd, a, b) => git(cwd, ['diff', '--name-only', '-z'
 
 /** Run one configured command line through the platform's shell. Never throws on a non-zero exit. */
 export function shell(command, { cwd, env = {}, timeoutMs = 60 * 60 * 1000, input } = {}) {
-  const r = spawnSync(command, { cwd, shell: true, encoding: 'utf8', windowsHide: true, timeout: timeoutMs, input,
+  // cmd /c turns the 9009 of a program that doesn't exist into 1, the same as a failing test: pass the real code on.
+  const line = process.platform === 'win32' ? `${command} & call exit %^errorlevel%` : command;
+  const r = spawnSync(line, { cwd, shell: true, encoding: 'utf8', windowsHide: true, timeout: timeoutMs, input,
     maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
   const text = `${r.stdout || ''}${r.stderr || ''}`;
   return { code: r.status ?? -1, out: (r.stdout || '').trim(), text, tail: text.slice(-1500).trim(), error: r.error?.message ?? null };
