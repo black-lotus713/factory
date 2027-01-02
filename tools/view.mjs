@@ -6,8 +6,9 @@ import { sha256 } from './lib/fsutil.mjs';
 import { DONE, itemDir } from './item.mjs';
 import { FRESH_MIN, mirrorDir, mirrorOf } from './machines.mjs';
 import { overview } from './gates.mjs';
-import { decide } from './ship.mjs';
+import { answer } from './ship.mjs';
 
+const SHAPE = 2;       // raise it when what a view says changes, so finished items are written again too
 const REWRITE_MIN = 5; // an open item's view is written again this often when nothing changed, so its age means something
 const attempt = (fn) => { try { return fn(); } catch (err) { return { error: err.message }; } };
 const soft = (f) => { try { return readJson(f, null); } catch { return null; } };
@@ -17,9 +18,9 @@ const age = (iso) => Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 600
 export function writeView(home, item) {
   const cfg = readConfig(home); if (!cfg.share) return null;
   const file = path.join(mirrorDir(cfg, item.id, cfg.machine, item.epoch), 'view.json'); const old = soft(file); const open = !DONE.includes(item.state);
-  const basis = ['item.json', 'gates.jsonl', 'actions.jsonl'].map((f) => path.join(itemDir(home, item.id), f)).map((f) => (existsSync(f) ? `${statSync(f).size}.${statSync(f).mtimeMs}` : '-')).join(' ');
+  const basis = `${SHAPE} ` + ['item.json', 'gates.jsonl', 'actions.jsonl'].map((f) => path.join(itemDir(home, item.id), f)).map((f) => (existsSync(f) ? `${statSync(f).size}.${statSync(f).mtimeMs}` : '-')).join(' ');
   if (!open && old?.basis === basis) return null;
-  const v = { item: item.id, state: item.state, basis, gates: attempt(() => overview(home, item.id)), ship: attempt(() => decide(home, item.id)) };
+  const v = { item: item.id, state: item.state, basis, gates: attempt(() => overview(home, item.id)), ship: attempt(() => answer(home, item.id)) };
   if (old && open && age(old.at) < REWRITE_MIN && JSON.stringify({ ...old, at: undefined }) === JSON.stringify(v)) return null;
   atomicWriteJson(file, { ...v, at: now() });
   return file;

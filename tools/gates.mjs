@@ -12,7 +12,7 @@ import {
 } from './lib/common.mjs';
 import { sha256 } from './lib/fsutil.mjs';
 import { withLock } from './lib/lock.mjs';
-import { itemDir, loadItem, loadSession, setState, subjectOf } from './item.mjs';
+import { actionsOf, itemDir, loadItem, loadSession, setState, subjectOf } from './item.mjs';
 import { loadSetup } from './setup.mjs';
 
 export const THREE = Object.freeze(['plan', 'commit']);
@@ -168,11 +168,11 @@ export async function decide(home, id, gate, { by, verdict, findings = '' } = {}
   });
 }
 
-/** { passed, stale, record, why } for a gate against what is there now. */
-export function status(home, id, gate) {
+/** { passed, stale, record, why } for a gate against what is there now, or against `at`, a subject that is known already. */
+export function status(home, id, gate, { at } = {}) {
   const rs = records(home, id);
   let sub;
-  try { sub = subject(home, id, gate); } catch (err) { return { gate, passed: false, why: err.message }; }
+  try { sub = at ?? subject(home, id, gate); } catch (err) { return { gate, passed: false, why: err.message }; }
   const type = gate === 'spec' ? 'review' : THREE.includes(gate) ? 'decide' : 'run';
   const rec = last(rs, (r) => r.type === type && r.gate === gate);
   if (!rec) return { gate, passed: false, why: `${gate}: not done yet` };
@@ -227,10 +227,17 @@ export async function ownerOk(home, id, what, { expect, words, item: known } = {
 }
 export const ownerApproved = (home, id, what, sub) => ownerSaid(records(home, id), what, sub);
 
+/** What a shipped item merged, as the gates named it. Cleanup removes its branches, so they can't say any more. */
+function shippedSubject(home, item) {
+  if (item.state !== 'shipped') return undefined;
+  const merges = actionsOf(home, item.id).filter((a) => a.action === 'merge'); const of = (r) => merges.find((a) => a.repo === r.name)?.sha;
+  return item.repos.every(of) ? item.repos.map((r) => `${r.name}@${of(r)}`).join(',') : undefined;
+}
+/** Every gate, for showing. */
 export function overview(home, id) {
-  const item = loadItem(home, id);
+  const item = loadItem(home, id); const shipped = shippedSubject(home, item);
   const gates = ['spec', ...(item.kind === 'bug' ? ['plan'] : []), 'commit', 'proof', ...(item.repos.length > 1 ? ['preview'] : [])];
-  return Object.fromEntries(gates.map((g) => { const s = status(home, id, g); return [g, { passed: s.passed, why: s.why, subject: s.subject ?? s.record?.subject ?? null }]; }));
+  return Object.fromEntries(gates.map((g) => { const s = status(home, id, g, { at: ['spec', 'plan'].includes(g) ? undefined : shipped }); return [g, { passed: s.passed, why: s.why, subject: s.subject ?? s.record?.subject ?? null }]; }));
 }
 
 cli(import.meta.url, 'gates', async (argv) => {
