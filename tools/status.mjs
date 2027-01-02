@@ -39,6 +39,30 @@ export function doorbell(prev, next) {
   return { ring: false, line: `no doorbell (${why})`, reason: why };
 }
 
+/** States that wait for an answer. Nobody can read the session itself, so the question has to be in the file. */
+export const WAITING_STATES = Object.freeze(['waiting_decision', 'held_for_owner']);
+
+/**
+ * Two waits that plain code already reports in full: a worker for the plan gate it asked for, and a coordinator for a yes of the owner's
+ * that the tick tells them about (spec, ship, release).
+ */
+async function alreadyReported(dir, snap) {
+  const item = path.dirname(path.resolve(dir)); const items = path.dirname(item);
+  if (path.basename(items) !== 'items' || !existsSync(path.join(item, 'item.json'))) return false;
+  if (snap.state === 'waiting_decision' && snap.session.role === 'worker') {
+    const rs = readJsonl(path.join(item, 'gates.jsonl')).filter((r) => r.gate === 'plan'); const asked = rs.findLastIndex((r) => r.type === 'request');
+    return asked >= 0 && rs[asked].by === snap.session.name && !rs.slice(asked).some((r) => r.type === 'decide');
+  }
+  if (snap.state !== 'held_for_owner' || snap.session.role !== 'coordinator') return false;
+  const { ownerWait } = await import('./ship.mjs');
+  try { return ownerWait(path.dirname(items), path.basename(item)) !== null; } catch { return false; }
+}
+async function assertAsks(dir, snap) {
+  if (!WAITING_STATES.includes(snap.state) || (snap.needs || []).length || await alreadyReported(dir, snap)) return;
+  const held = snap.state === 'held_for_owner';
+  throw codedError('NO_QUESTION', `${snap.state} needs the question with it: nobody can read your session. Ask and wait in one command:\n  node "${path.resolve(process.argv[1])}" need ${held ? 'owner_gate' : 'decision'} --name ${snap.session.name} --dir "${dir}" --state ${snap.state} --question "<the question, the options, and your pick>"`);
+}
+
 const printWithDoorbell = (prev, next) => {
   console.log(formatSnapshot(next));
   console.log(doorbell(prev, next).line);
@@ -175,16 +199,17 @@ const USAGE = `usage:
   status.mjs init --role R --parent P --effort E --authority FILE --categories A,B [--name N] [--dir D]
   status.mjs update [--state S] [--next "..."] [--last "..."] [--patch '{json}'] [--name N] [--dir D]
   status.mjs need <kind> --question "..." [--id ID] [--signature "verb target"] [--proposed-category X]
-                  [--state held_for_owner] [--name N] [--dir D]
+                  [--state waiting_decision|held_for_owner] [--name N] [--dir D]
   status.mjs answer <name> <needId> --answer "..." --by WHO [--dir D]
   status.mjs show [<name>] [--dir D] [--json]
   status.mjs doorbell-states
   status.mjs validate <file.json>
+waiting_decision and held_for_owner are refused without an open need: ask with "need", which can set the state too.
 name/dir default to env FACTORY_SESSION / FACTORY_STATUS_DIR.
 init/update/need end with one line: "DOORBELL <state> <updated>" (send exactly that to your parent) or
 "no doorbell (...)" (send nothing). A doorbell is due on entering ${ATTENTION_STATES.join(', ')}, or on a new need.`;
 
-function main(argv) {
+async function main(argv) {
   const [cmd, ...rest] = argv;
   const { pos, flags } = parseArgs(rest);
   const dir = flags.dir || process.env.FACTORY_STATUS_DIR;
@@ -212,6 +237,7 @@ function main(argv) {
       };
       for (const k of ['item', 'worktree', 'branch', 'plan']) if (typeof flags[k] === 'string') snap.work[k] = flags[k];
       if (existsSync(snapFile(needDir(), name)) && !flags.force) throw codedError('EXISTS', `${name} already has a snapshot (use update)`);
+      await assertAsks(needDir(), snap);
       printWithDoorbell(null, writeSnapshot(needDir(), snap));
       return 0;
     }
@@ -221,6 +247,7 @@ function main(argv) {
       if (typeof flags.next === 'string') patch.next_step = flags.next;
       if (typeof flags.last === 'string') patch.last_action = flags.last;
       const prev = readSnapshot(needDir(), sessionName());
+      if (prev && ('state' in patch || 'needs' in patch)) await assertAsks(needDir(), { ...prev, ...patch });
       printWithDoorbell(prev, updateStatus(needDir(), sessionName(), patch));
       return 0;
     }
@@ -269,7 +296,7 @@ progress (status file only): ${PROGRESS_STATES.join(' ')}`);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (err) {
     console.error(`status: ${err.code ? `${err.code}: ` : ''}${err.message}`);
     process.exitCode = 1;

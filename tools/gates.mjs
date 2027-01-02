@@ -209,10 +209,11 @@ export async function ownerOk(home, id, what, { expect, words, item: known } = {
   if (!String(words || '').trim()) throw codedError('OWNER_WORDS', 'pass --words: what the owner said');
   const cfg = readConfig(home);
   const item = known || loadItem(home, id);
-  if (item.machine !== cfg.machine) {
+  const { machineOf, reach, sendMail } = await import('./machines.mjs');
+  const to = isPrimary(cfg) && !known ? machineOf(home, id) : item.machine;
+  if (to !== cfg.machine) {
     if (!isPrimary(cfg)) throw codedError('NOT_PRIMARY', 'the owner answers on the primary machine');
-    const { sendMail } = await import('./machines.mjs');
-    return sendMail(home, item.machine, { type: 'owner-ok', item: id, what, subject: expect, words });
+    return { ...sendMail(home, to, { type: 'owner-ok', item: id, what, subject: expect, words }), note: reach(home, to) };
   }
   const gate = what === 'spec' ? 'spec' : what.startsWith('re-review:') ? what.slice(10) : 'commit';
   const rec = await locked(home, id, () => {
@@ -242,11 +243,14 @@ cli(import.meta.url, 'gates', async (argv) => {
   if (cmd === 'review') { print(await review(home, id, gate, { by, verdict, findings, flags: list(flags.consequential) })); return 0; }
   if (cmd === 'decide') { print(await decide(home, id, gate, { by, verdict, findings })); return 0; }
   if (cmd === 'owner-ok') { print(await ownerOk(home, id, gate, { expect: str(flags.subject), words: str(flags.words) })); return 0; }
-  if (cmd === 'status') { print(overview(home, id)); return 0; }
+  if (cmd === 'status') {
+    const far = (await import('./view.mjs')).remoteView(home, id);
+    print(far ? { ...far.gates, ship: far.ship, mirror: far.mirror } : overview(home, id)); return 0;
+  }
   console.error(`usage: gates.mjs check-spec|rule-files|status <item>
        gates.mjs request <item> plan|commit --by S
        gates.mjs review <item> spec|plan|commit --by S --verdict pass|fail --findings T | --findings-file F [--consequential "name,name"]
-       gates.mjs decide <item> plan|commit --by S --verdict pass|fail [--findings T]
+       gates.mjs decide <item> plan|commit --by S --verdict pass|fail [--findings T | --findings-file F]
        gates.mjs owner-ok <item> spec|ship|release:<name>|re-review:<gate> --subject <shown> --words "<the owner's words>"   (orchestrator only)`);
   return 2;
 });

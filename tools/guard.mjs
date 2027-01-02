@@ -64,8 +64,41 @@ export function identify(input, home) {
   return { kind: 'item', name: who.name, role: session.role, session, item, dir, home: h };
 }
 
-/** Why this command is blocked, or null. */
-export function checkCommand(command, me, { deny = [], home } = {}) {
+/**
+ * Is this one plain `node .../tools/x.mjs` call, whose arguments the shell passes on without running any of it? Then words and
+ * signs inside quoted values are text. Anything the shell would act on (chaining, a redirect, a substitution), and
+ * anything read differently than expected, makes it not plain. Bash and PowerShell end a quote in different places, so each is
+ * read by its own rules; with the shell unknown, it must be plain in both.
+ */
+export function plainToolCall(command, shell) {
+  const shells = { Bash: ['bash'], PowerShell: ['ps'] }[shell] || ['bash', 'ps'];
+  return shells.every((s) => { const w = plainWords(String(command).trim(), s === 'ps'); return w !== null && w[0] === 'node' && /[\\/]tools[\\/][\w-]+\.mjs$/i.test(w[1] || ''); });
+}
+/** The command's words, or null when it is more than one plain command. */
+function plainWords(text, ps) {
+  const words = []; let cur = null; let quote = null;
+  // PowerShell takes typographic quotes for quotes, and has its own ways to stop reading them.
+  if (ps && /[\u2018-\u201f]|(^|\s)--%/.test(text)) return null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]; const next = text[i + 1] ?? '';
+    if (quote === "'") { if (c === "'") quote = null; else cur += c; continue; }
+    if (ps && c === '`' && !quote && /^\r?\n/.test(text.slice(i + 1, i + 3))) { if (cur !== null) words.push(cur); cur = null; i += next === '\r' ? 2 : 1; continue; } // a carried-on line
+    // Substitution works inside double quotes too. A plain $name is only ever text.
+    if (c === '`' || (c === '$' && /[({['"]/.test(next) && !(quote && /['"]/.test(next)))) return null;
+    if (c === '\\' && !ps) { if (next === '\r' || !next) return null; if (next !== '\n') cur = (cur ?? '') + (quote && !/["\\$`]/.test(next) ? `\\${next}` : next); i++; continue; }
+    if (quote) { if (c === '"') quote = null; else cur += c; continue; }
+    if (c === '"' || c === "'") { quote = c; cur ??= ''; continue; }
+    if (/[;|&<>(){}\r\n]/.test(c) || (c === '#' && (ps || cur === null)) || (c === '@' && /["']/.test(next))) return null;
+    if (/\s/.test(c)) { if (cur !== null) words.push(cur); cur = null; continue; }
+    cur = (cur ?? '') + c;
+  }
+  if (quote) return null;
+  if (cur !== null) words.push(cur);
+  return words;
+}
+
+/** Why this command is blocked, or null. `shell` is the tool that runs it: Bash or PowerShell. */
+export function checkCommand(command, me, { deny = [], home, shell } = {}) {
   const text = String(command).replace(/[\\`]\r?\n/g, ' ');
   // Quotes and escapes inside a word (g"i"t, pu\sh) mustn't hide it.
   const bare = text.replace(/["'^]/g, '').replace(/\\/g, '/');
@@ -87,8 +120,7 @@ export function checkCommand(command, me, { deny = [], home } = {}) {
     const own = [path.join(me.dir, 'scratch', me.name), path.join(me.dir, 'notes'), ...Object.values(me.session?.trees || {})].map((d) => fold(d.replace(/\\/g, '/')));
     const rest = own.reduce((s, d) => s.split(d).join('~own~'), fold(text.replace(/\\/g, '/')));
     const still = [me.home, factoryDir()].some((d) => hasPath(rest, fold(d.replace(/\\/g, '/')))) || RECORDS.test(rest);
-    const tool = /^\s*node\s+["']?[^"';|&<>]*\/tools\/[\w-]+\.mjs["']?(\s|$)[^;|&<>]*$/i.test(text.replace(/\\/g, '/'));
-    if (still && !tool) return 'the factory\'s records and rules change only through its tools';
+    if (still && !plainToolCall(command, shell)) return 'the factory\'s records and rules change only through its tools';
   }
   return null;
 }
@@ -142,7 +174,7 @@ export async function judge(input, { home } = {}) {
       const { loadSetup } = await import('./setup.mjs');
       deny = me.item.repos.flatMap((r) => loadSetup(r.dir).setup.guard.deny);
     }
-    const why = checkCommand(a.command, me, { deny, home: h });
+    const why = checkCommand(a.command, me, { deny, home: h, shell: t });
     return why ? { block: true, why } : { block: false };
   }
   return { block: false };

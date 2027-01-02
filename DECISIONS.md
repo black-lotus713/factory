@@ -290,3 +290,15 @@ Nobody should have to sit at a second machine. An item that arrives there, new o
 
 ## D84: The loop starts by itself, on Windows and Linux (Patrick, 2026-12-28)
 `autostart.mjs` adds a scheduled task on Windows and a systemd user service on Linux. Neither needs admin rights or a stored password. On Windows it runs only once someone signs in, because the sync app, git, and claude use that sign-in. On Linux it can start with the machine. Stopping or restarting the loop never stops claude's sessions (`KillMode=process`). One loop runs per machine, and when the factory's code changes it exits and is started on the new code. Every tool now shares one default home, `C:\factory-home` or `~/factory-home`.
+
+## D85: A failure is kept until it is over (Patrick, 2027-01-01)
+News was once a day per failure, so nobody could tell whether one had ended. Open troubles are now kept per machine, item, and step. The owner hears the start, a reminder every 4 hours, and the end. The end takes three good rounds in a row, so a step that comes and goes stays one trouble. A step that had nothing to try says nothing either way. Cleanup follows the same idea: it looks again while it keeps something.
+
+## D86: An item's own machine says where it stands (Patrick, 2027-01-01)
+The primary doesn't have another machine's branches, so it can't work out gates or a ship decision for its items. That machine writes both beside its mirror. They are for showing only: an approval is checked against the live subject, where the item is.
+
+## D87: A machine checks itself (Patrick, 2027-01-01)
+Joining printed steps that nobody checked. `machines.mjs check` names everything a machine still lacks, with the fix. The loop repeats what is local and cheap. Signing in to GitHub, the autostart entry, and the shared folder are only in the full check: the first needs the network, a loop started by hand may be meant that way, and the heartbeat already fails when the folder can't be written.
+
+## D88: A wait carries its question (Patrick, 2027-01-01)
+Nobody can read a session, so `waiting_decision` and `held_for_owner` are refused without an open need. Two waits are exempt, because plain code already reports them: a worker for its plan gate, and a coordinator for a spec, ship, or release approval. This is read from the records, not from what the session says.

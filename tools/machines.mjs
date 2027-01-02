@@ -23,6 +23,7 @@ import { branchFor, DONE, itemDir, itemFile, listItems, loadItem } from './item.
 
 export const FRESH_MIN = 15;  // a helper acts only if it heard from the primary within this
 export const DEAD_MIN = 30;   // a machine silent for longer may have its items moved
+export const SOON_MIN = 5;    // silent for longer than this is worth saying when something waits for it
 const minutes = (iso, at = Date.now()) => (at - Date.parse(iso)) / 60000;
 
 export function shareOf(cfg) {
@@ -107,7 +108,8 @@ export function beat(home, extra = {}) {
   if (!cfg.share) return null;
   const rec = { machine: cfg.machine, at: now(), primary: isPrimary(cfg), factory: soft(path.join(factoryDir(), 'manifest.json'))?.version ?? null,
     items: listItems(home).filter((i) => i.machine === cfg.machine && !DONE.includes(i.state)).map((i) => i.id),
-    untrusted: Object.entries(cfg.repos).filter(([, d]) => repoTrusted(d) === false).map(([repo, dir]) => ({ repo, dir })), ...extra };
+    untrusted: Object.entries(cfg.repos).filter(([, d]) => repoTrusted(d) === false).map(([repo, dir]) => ({ repo, dir })),
+    troubles: Object.values(soft(path.join(homeDir(home), 'machine', 'troubles.json'), {})).map(({ item, step, kind, text, since }) => ({ item, step, kind, text, since })), ...extra };
   atomicWriteJson(S(cfg, 'machines', `${cfg.machine}.json`), rec);
   return rec;
 }
@@ -122,7 +124,21 @@ export function machines(home) {
 // ---------- assignments ----------
 
 const assignmentFile = (cfg, id) => S(cfg, 'assignments', `${assertName(id, 'item')}.json`);
-const mirrorDir = (cfg, id, machine, epoch) => S(cfg, 'items', id, `${machine}.e${epoch}`);
+export const mirrorDir = (cfg, id, machine, epoch) => S(cfg, 'items', id, `${machine}.e${epoch}`);
+
+/** Which machine has the item now: its assignment, since this machine's own copy may be older. */
+export function machineOf(home, id) {
+  const cfg = readConfig(home);
+  return (cfg.share ? soft(path.join(cfg.share, 'assignments', `${assertName(id, 'item')}.json`))?.machine : null) ?? loadItem(home, id).machine;
+}
+/** Where another machine's records of its item are: { machine, dir, item }, with dir and item null until they synced. Null when this machine has it. */
+export function mirrorOf(home, id) {
+  const cfg = readConfig(home); if (!cfg.share) return null;
+  const a = soft(path.join(cfg.share, 'assignments', `${assertName(id, 'item')}.json`));
+  if (!a || a.machine === cfg.machine) return null;
+  const dir = path.join(cfg.share, 'items', id, `${a.machine}.e${a.epoch}`); const item = soft(path.join(dir, 'item.json'));
+  return { machine: a.machine, dir: item ? dir : null, item };
+}
 
 /** Hand an item to its machine (the primary only). With no shared folder there is nothing to hand over. */
 export function assign(home, item, extra = {}) {
@@ -261,6 +277,19 @@ export function sendMail(home, to, body) {
   atomicWriteJson(S(cfg, 'mail', cfg.machine, to, name), { from: cfg.machine, to, at: now(), ...body });
   return { mailed: to, ...body };
 }
+const MAIL_RE = /^\d{4}-[\dTZ-]+-\d+-\d+\.json$/;
+/** Mail from here that a machine hasn't been heard from since. */
+export function undelivered(home, to) {
+  const cfg = readConfig(home); if (!cfg.share) return [];
+  const heard = (soft(S(cfg, 'machines', `${to}.json`))?.at ?? '').replace(/[:.]/g, '-'); const box = S(cfg, 'mail', cfg.machine, to);
+  return (existsSync(box) ? readdirSync(box) : []).filter((f) => MAIL_RE.test(f) && f > heard).sort().map((f) => ({ file: f, ...soft(path.join(box, f), {}) }))
+    .map((m) => ({ ...m, what: m.type === 'owner-ok' ? `your yes (${m.what}) for ${m.item}` : m.type === 'steer' ? `${m.do} ${m.name ?? m.item}` : m.type ?? 'mail' }));
+}
+/** When a machine will act on what was just sent to it. */
+export function reach(home, to) {
+  const m = machines(home).find((x) => x.machine === to);
+  return m && m.silent_minutes <= SOON_MIN ? `${to} acts on its next round; news says how it went` : `waiting: ${to} was last heard from ${m ? `${m.silent_minutes} minutes ago` : 'never'}, and acts when it is back`;
+}
 const readMailFile = (home) => path.join(homeDir(home), 'machine', 'mail-read.json');
 /** Handle every new letter once. `handle(letter)` throwing leaves it for the next round. */
 export async function takeMail(home, handle) {
@@ -269,7 +298,7 @@ export async function takeMail(home, handle) {
   const seen = new Set(soft(readMailFile(home), [])); const root = S(cfg, 'mail');
   for (const from of existsSync(root) ? readdirSync(root).filter((x) => x !== cfg.machine) : []) {
     const box = path.join(root, from, cfg.machine);
-    for (const f of (existsSync(box) ? readdirSync(box) : []).filter((x) => /^\d{4}-[\dTZ-]+-\d+-\d+\.json$/.test(x)).sort()) {
+    for (const f of (existsSync(box) ? readdirSync(box) : []).filter((x) => MAIL_RE.test(x)).sort()) {
       const key = `${from}/${f}`; if (seen.has(key)) continue;
       const m = soft(path.join(box, f)); if (!m || m.from !== from) continue;
       try { await handle(m); seen.add(key); atomicWriteJson(readMailFile(home), [...seen].slice(-5000)); done.push(m); } catch (err) { failed.push({ mail: key, letter: m, why: err.message, code: err.code }); }
@@ -285,7 +314,8 @@ cli(import.meta.url, 'machines', async (argv) => {
   if (cmd === 'update') { print(update(home)); return 0; }
   if (cmd === 'move') { print(move(home, a, str(flags.to), { release: flags.release === true })); return 0; }
   if (cmd === 'repo') { const { registered } = await import('./item.mjs'); print(registered(home, a, b)); return 0; }
+  if (cmd === 'check') { const { checkMachine, report } = await import('./check.mjs'); return report(await checkMachine(home)); }
   if (cmd === 'list') { for (const m of machines(home)) print(`${m.machine}${m.primary ? ' (primary)' : ''}  heard from ${m.silent_minutes} min ago  items: ${(m.items || []).join(', ') || 'none'}`); return 0; }
-  console.error('usage: machines.mjs share <synced folder> --name <this machine>   first machine: becomes the primary\n       machines.mjs publish | update | list | repo <name> <folder>\n       machines.mjs move <item> --to <machine> [--release]   [--home H]\nA new machine joins with: node <synced folder>/join.mjs --name <machine>');
+  console.error('usage: machines.mjs share <synced folder> --name <this machine>   first machine: becomes the primary\n       machines.mjs publish | update | list | repo <name> <folder>\n       machines.mjs check   can this machine do the work? what is missing, and how to fix it\n       machines.mjs move <item> --to <machine> [--release]   [--home H]\nA new machine joins with: node <synced folder>/join.mjs --name <machine>');
   return 2;
 });

@@ -7,8 +7,8 @@ Start a session: `node T/launch.mjs {{item}} --role <role> --name {{item}}-<shor
 Check where the item stands: `node T/gates.mjs status {{item}}` and `node T/ship.mjs {{item}}`.
 
 1. **Spec.** Start a `spec-author`. When it is done, start a fresh `spec-reviewer`. If the review fails, wake the author
-   with an inbox entry and start another new reviewer once the text has changed. When the review passes, stop: the owner
-   is told by itself, and approves that exact text. Any later change to the spec goes round again.
+   with an inbox entry and start another new reviewer once the text has changed. When the review passes, set
+   `held_for_owner` and stop: the owner is told by itself, and approves that exact text. Any later change to the spec goes round again.
 2. **Bugs only: root cause and plan.** Start a `worker` to find the cause and write `plan.md` (no code yet). It asks
    for the `plan` gate. Start a `reviewer` and then a `gate` session for it. All three must be different.
 3. **Build.** Start one `worker` per repo, in the order the repos depend on each other, in parallel where they don't.
@@ -24,8 +24,8 @@ Check where the item stands: `node T/gates.mjs status {{item}}` and `node T/ship
    builds in your inbox. Give each to the worker of that repo, as information. For a conflict or a merge that breaks tests,
    start an `integrator`.
 
-A review that failed on commits or text that haven't changed can't simply be run again: that needs the owner. Hold
-for them (`held_for_owner`) with your reason. A review after a change is always fine.
+A review that failed on commits or text that haven't changed can't simply be run again: that needs the owner. Ask
+with a need of kind `owner_gate`, which also sets `held_for_owner`, and put your reason in it. A review after a change is always fine.
 
 Answer your sessions with `node T/inbox.mjs append <session> --effort-dir "{{item_dir}}" --from {{session}} --kind ANSWER --ref <need id> --text "<answer>"`, then `node T/wake.mjs {{item}} <session>`. Answer what the spec, the code,
 and recorded decisions settle. Pass genuine product and design questions up as one batch, each with options and your

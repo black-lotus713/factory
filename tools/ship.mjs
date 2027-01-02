@@ -4,7 +4,7 @@
 //   owner   it is consequential, or a repo hasn't opted in to automatic shipping
 //   ship    every rule proven, every gate passed on these exact commits, nothing consequential
 import { changedFiles, cli, globMatch, parseArgs, print, str } from './lib/common.mjs';
-import { baseOf, heads, loadItem, subjectOf } from './item.mjs';
+import { actionsOf, baseOf, heads, loadItem, subjectOf } from './item.mjs';
 import { loadSetup } from './setup.mjs';
 import { ownerApproved, records, specApproved, specData, status } from './gates.mjs';
 
@@ -40,8 +40,24 @@ export function decide(home, id) {
   return reasons.length ? { action: 'owner', subject: sub, reasons, consequential: cons } : { action: 'ship', subject: sub, reasons: ['every rule is proven and nothing is consequential'], consequential: [] };
 }
 
-cli(import.meta.url, 'ship', (argv) => {
+/** Which yes of the owner's the item waits for, as the tick tells them by itself: spec, ship, release:<name>, or null. */
+export function ownerWait(home, id) {
+  if (!specApproved(home, id).ok) return status(home, id, 'spec').passed ? 'spec' : null;
+  const item = loadItem(home, id); const log = actionsOf(home, id);
+  if (!item.repos.every((r) => log.some((a) => a.action === 'merge' && a.repo === r.name))) return decide(home, id).action === 'owner' ? 'ship' : null;
+  for (const r of item.repos) {
+    const s = loadSetup(r.dir).setup.shipping;
+    for (const rel of s.releases) {
+      const mine = log.filter((a) => a.repo === r.name && a.name === rel.name); if (mine.some((a) => a.action === 'release')) continue;
+      return mine.length || (!rel.owner && s.mode === 'auto') ? null : `release:${rel.name}`;
+    }
+  }
+  return null;
+}
+
+cli(import.meta.url, 'ship', async (argv) => {
   const { pos: [id], flags } = parseArgs(argv);
   if (!id) { console.error('usage: ship.mjs <item> [--home H]   prints what happens to it next: worker, owner, or ship'); return 2; }
-  print(decide(str(flags.home), id)); return 0;
+  const far = (await import('./view.mjs')).remoteView(str(flags.home), id);
+  print(far ? { ...far.ship, mirror: far.mirror } : decide(str(flags.home), id)); return 0;
 });
