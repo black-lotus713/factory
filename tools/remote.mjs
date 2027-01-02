@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Steer an item's sessions from the orchestrator, whichever machine has the item (D83). Here it happens at once. For another
 // machine it travels as mail from the primary, that machine's tick does it, and how it went comes back as news.
-import { appendLine, cli, codedError, homeDir, isPrimary, now, parseArgs, path, print, readConfig, readJson, readJsonl, str } from './lib/common.mjs';
+import { appendLine, cli, codedError, homeDir, isPrimary, now, parseArgs, path, print, readConfig, readJsonl, str } from './lib/common.mjs';
 import { withLock } from './lib/lock.mjs';
 import { actionsOf, DONE, itemDir, loadItem, loadSession, logAction, sessionsOf, setState } from './item.mjs';
 import { listAgents, readListing } from './agents.mjs';
@@ -9,18 +9,12 @@ import { claude } from './start-effort.mjs';
 import { launch } from './launch.mjs';
 import { wake } from './wake.mjs';
 import { append } from './inbox.mjs';
-import { machines, sendMail } from './machines.mjs';
+import { itemAgents } from './cleanup.mjs';
+import { machineOf, reach, sendMail } from './machines.mjs';
 import { getHold, holdActive } from './usage-limit.mjs';
 
 export const REMOTE_ROLES = Object.freeze(['coordinator', 'helper']);
 const RETRY_MIN = 10;
-
-/** Which machine has the item now: its assignment, since this machine's own copy may be older. */
-function machineOf(home, id) {
-  const cfg = readConfig(home);
-  const a = cfg.share ? readJson(path.join(cfg.share, 'assignments', `${id}.json`), null) : null;
-  return a?.machine ?? loadItem(home, id).machine;
-}
 
 /**
  * End an item on the owner's word. The state goes first, so nothing starts, wakes, or merges it from here on; then its
@@ -32,11 +26,10 @@ async function close(home, id, { words, listing }) {
   if (!words) throw codedError('NO_WORDS', 'say what the owner said: --words');
   const merged = actionsOf(home, id).filter((a) => a.action === 'merge').map((a) => a.repo);
   if (!DONE.includes(it.state)) await setState(home, id, 'closed');
-  const stopped = []; const failed = []; const ids = sessionsOf(home, id).flatMap((s) => [s.id, ...(s.was || [])]).filter(Boolean);
-  const inItem = (d) => { const r = d ? path.relative(itemDir(home, id), d) : '..'; return !r.startsWith('..') && !path.isAbsolute(r); };
+  const stopped = []; const failed = [];
   try {
-    for (const a of listAgents(listing())) {
-      if (!['busy', 'idle', 'waiting'].includes(a.status) || !(ids.some((i) => a.ids.some((x) => x.startsWith(i))) || inItem(a.raw.cwd))) continue;
+    for (const a of itemAgents(home, id, listAgents(listing()))) {
+      if (!['busy', 'idle', 'waiting'].includes(a.status)) continue;
       const r = claude(['stop', a.id]); (r.code === 0 ? stopped : failed).push(a.name || a.id);
     }
   } catch (err) { failed.push(`any session (${err.message})`); }
@@ -71,9 +64,8 @@ export async function steer(home, cmd, deps) {
   // A close waits for the round that is running, which may be merging this very item.
   if (to === cfg.machine) return { done: cmd.do === 'close' ? await withLock(path.join(homeDir(home), 'machine', 'tick.lock'), () => perform(home, cmd, deps), { timeoutMs: 180000, staleMs: 3 * 3600e3 }) : await perform(home, cmd, deps) };
   if (!isPrimary(cfg)) throw codedError('NOT_PRIMARY', `only the orchestrator on ${cfg.primary} steers other machines`);
-  const m = machines(home).find((x) => x.machine === to);
   sendMail(home, to, { type: 'steer', ...cmd });
-  return { sent: to, note: m && m.silent_minutes <= 5 ? `${to} acts on its next round; news says how it went` : `${to} was last heard from ${m ? `${m.silent_minutes} minutes ago` : 'never'}: it acts when it is back` };
+  return { sent: to, note: reach(home, to) };
 }
 
 /** An item that arrived from another machine gets its coordinator by itself. Null when it already has one, or it is too soon to retry. */

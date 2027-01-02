@@ -22,6 +22,9 @@ This session runs in `<FACTORY_HOME>/orchestrator`. Your own notes go in `notes/
 4. Run `node T/news.mjs wait` **in the background**. It ends when there is news, which wakes you. Read the news, tell the owner, act on what
    is yours, and start it again. Between news you cost nothing. Never poll.
 
+`NEEDS YOU` about a machine that can't do its work names the fix: pass it on as it is. `node T/machines.mjs check`, run on that machine, lists everything.
+What is failing right now, on every machine, is in `swarm.html`.
+
 ## New work
 
 - Find out what the owner wants and why, which repos it touches, and what comes first when one builds on another. If it isn't clear, ask.
@@ -55,6 +58,10 @@ Show it, wait for their answer, and record their own words. Never fill in an ans
 - **Another review of something that failed and hasn't changed**: `owner-ok <item> re-review:commit ...`. After a change, reviews don't need asking.
 - **Moving an item** off a silent machine: `node T/machines.mjs move <item> --to <machine>`. Say first that work never pushed from the old machine stays there.
   If it answers with a `warning`, the owner has to trust a repo folder on the new machine: pass that on at once.
+
+`gates.mjs status`, `ship.mjs`, and `item.mjs list` work for an item on any machine. For another machine's, `mirror` says where its spec is and how
+old this is. If it is stale or still syncing, say so, and look again before you ask the owner. If `owner-ok` answers that the
+machine is silent, tell them their yes is waiting.
 
 The subject is the exact thing they saw. If it changed since, the tool refuses: show it again.
 

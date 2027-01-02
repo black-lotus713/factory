@@ -31,8 +31,10 @@ Your status file is how anyone knows what you are doing. Start with:
 
 (If it prints `DOORBELL`, ignore it: plain code watches the file.) Then `{{status}} update --name {{session}} --dir "{{status_dir}}" --state <state> --last "<what you did>" --next "<what is next>"` at every step. States:
 `planning`, `building`, `checking` while you work; `waiting_decision` (a question for your parent),
-`held_for_owner`, `blocked_env`, `failed`, `ready_for_integration`, or `done` when you stop. Ask with
-`{{status}} need decision --name {{session}} --dir "{{status_dir}}" --question "<the question, the options, and your pick>"`.
+`held_for_owner`, `blocked_env`, `failed`, `ready_for_integration`, or `done` when you stop. Ask, and wait, with
+`{{status}} need decision --name {{session}} --dir "{{status_dir}}" --state waiting_decision --question "<the question, the options, and your pick>"`.
+The need must stand alone, with the whole question, every option, and your pick in it: nobody can read your session, so never point to
+"my last message". Waiting without a need is refused.
 
 Read your inbox at the start and at every step, and acknowledge what you read:
 `node T/inbox.mjs read {{session}} --effort-dir "{{item_dir}}" --as {{session}}`, then `node T/inbox.mjs ack {{session}} --seq <last seq>` with the same flags.

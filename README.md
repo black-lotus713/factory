@@ -21,7 +21,8 @@ Paths below are for Windows. On Linux the factory is usually `~/factory`, and it
 5. Open `claude` in `C:\factory-home\orchestrator`, run `/orchestrator`, and say what you want built.
 
 For a second machine, run `node C:\factory\tools\machines.mjs share <synced folder> --name <this machine>`,
-then run `node <synced folder>/join.mjs --name <machine>` on the new one.
+then run `node <synced folder>/join.mjs --name <machine>` on the new one. It ends with `machines.mjs check`, which
+says what that machine still needs.
 
 ## Tools for items
 
@@ -30,7 +31,7 @@ then run `node <synced folder>/join.mjs --name <machine>` on the new one.
 | `item`, `launch`, `wake` | Items across repos, and starting and waking their sessions |
 | `gates`, `proof`, `preview`, `ship` | Reviews and approvals, proof runs, building repos together, and what happens next |
 | `guard`, `act`, `approvals` | What sessions can't do, the checked way to do it, and standing approvals |
-| `tick`, `autostart`, `watch-prs`, `overlap`, `cleanup`, `slot`, `swarm`, `news` | The routine work, without a model |
+| `tick`, `autostart`, `watch-prs`, `overlap`, `cleanup`, `slot`, `swarm`, `news`, `troubles` | The routine work, without a model |
 | `machines`, `join`, `remote` | Several machines through a synced folder, and steering their sessions |
 | `setup`, `interview`, `adapters/github.mjs` | A repo's setup, and the platform adapter |
 

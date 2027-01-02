@@ -13,8 +13,9 @@ export async function tell(home, { kind, item = null, text, needs_you = false, k
   const cfg = readConfig(home);
   if (key && readJsonl(file(home)).some((n) => n.key === key)) return null;
   const rec = { at: now(), machine: from || cfg.machine, kind, item, text, needs_you, ...(key ? { key } : {}) };
-  appendLine(file(home), rec);
+  // Sent first: if the shared folder is gone this throws with nothing noted, and the same news is tried again.
   if (!isPrimary(cfg) && !from) { const { sendMail } = await import('./machines.mjs'); sendMail(home, cfg.primary, { type: 'news', news: rec }); }
+  appendLine(file(home), rec);
   return rec;
 }
 export const allNews = (home) => readJsonl(file(home));

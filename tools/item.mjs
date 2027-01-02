@@ -132,7 +132,7 @@ cli(import.meta.url, 'item', async (argv) => {
     print(it); return 0;
   }
   if (cmd === 'show') { const it = loadItem(home, a); print({ ...it, heads: heads(it), sessions: sessionsOf(home, a) }); return 0; }
-  if (cmd === 'list') { for (const it of listItems(home)) print(`${it.id}  ${it.state}  [${it.repos.map((r) => r.name).join(', ')}]  on ${it.machine}  ${it.title}`); return 0; }
+  if (cmd === 'list') { const { mirrorOf } = await import('./machines.mjs'); for (const own of listItems(home)) { const m = mirrorOf(home, own.id); const it = { ...own, ...(m ? { state: m.item?.state ?? own.state, machine: m.machine } : {}) }; print(`${it.id}  ${it.state}  [${it.repos.map((r) => r.name).join(', ')}]  on ${it.machine}  ${it.title}`); } return 0; }
   if (cmd === 'state') {
     const it = loadItem(home, a); const { machine } = readConfig(home);
     if (it.machine !== machine) throw codedError('OTHER_MACHINE', `${a} is on ${it.machine}, which wouldn't hear of it: remote.mjs close ${a} --words "<the owner's>" ends it there`);

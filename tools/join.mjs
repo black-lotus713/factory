@@ -45,4 +45,6 @@ console.log(`${name} joined ${primary}'s factory (version ${cur.version}). Next,
      for each repo it should work on
   5. open claude once in each of those repo folders too, and accept the trust prompt: a trusted parent folder isn't enough
   6. ${t('autostart.mjs')} install --home "${home}"
-     keeps the factory's loop running from now on, through restarts`);
+     keeps the factory's loop running from now on, through restarts
+  7. ${t('machines.mjs')} check --home "${home}"
+     says what is still missing, and how to fix it. Run it until everything passes`);

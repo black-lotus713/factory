@@ -5,7 +5,8 @@ import { existsSync, readdirSync } from 'node:fs';
 import { atomicWriteJson, cli, homeDir, now, parseArgs, path, print, readConfig, readJson, readJsonl, str } from './lib/common.mjs';
 import { atomicWrite } from './lib/fsutil.mjs';
 import { DONE, itemsDir } from './item.mjs';
-import { machines } from './machines.mjs';
+import { machines, mirrorOf } from './machines.mjs';
+import { lasted, openTroubles } from './troubles.mjs';
 import { allNews, unread } from './news.mjs';
 
 const soft = (f, d) => { try { return readJson(f, d); } catch { return d; } };
@@ -40,15 +41,13 @@ export function snapshot(home) {
   for (const d of existsSync(root) ? readdirSync(root) : []) {
     if (d.includes('.before-e')) continue;
     let dir = path.join(root, d); const it = soft(path.join(dir, 'item.json'), null); if (!it) continue;
-    if (cfg.share && it.machine !== cfg.machine) {
-      const a = soft(path.join(cfg.share, 'assignments', `${d}.json`), null);
-      const m = a && path.join(cfg.share, 'items', d, `${a.machine}.e${a.epoch}`);
-      if (m && existsSync(path.join(m, 'item.json'))) dir = m;
-    }
+    dir = mirrorOf(home, d)?.dir ?? dir;
     const x = readItem(dir); if (x) items.push(x);
   }
   const ms = machines(home); const leases = soft(path.join(homeDir(home), 'machine', 'leases.json'), { resources: {} }).resources;
-  return { at: now(), machine: cfg.machine, machines: ms, items: items.sort((a, b) => DONE.includes(a.state) - DONE.includes(b.state) || a.id.localeCompare(b.id)),
+  const troubles = [...openTroubles(home).map((t) => ({ ...t, machine: cfg.machine })), ...ms.filter((m) => m.machine !== cfg.machine).flatMap((m) => (m.troubles || []).map((t) => ({ ...t, machine: m.machine })))]
+    .map(({ machine, item, text, since }) => ({ machine, item, text, since }));
+  return { at: now(), machine: cfg.machine, troubles, machines: ms, items: items.sort((a, b) => DONE.includes(a.state) - DONE.includes(b.state) || a.id.localeCompare(b.id)),
     slots: Object.entries(leases).filter(([, r]) => r.holders.length || r.queue.length || r.kind === 'counted').map(([id, r]) => ({ id, used: r.holders.length, slots: r.slots, waiting: r.queue.length })), needs_you: waiting(home, items) };
 }
 
@@ -71,6 +70,7 @@ body{margin:0;padding:24px;background:var(--bg);color:var(--ink);font:15px/1.5 s
 ul{list-style:none;padding:0;margin:0}article li{display:grid;grid-template-columns:minmax(90px,auto) 130px 1fr;gap:10px;padding:5px 0 5px 10px;border-left:4px solid var(--rest);margin-top:4px;overflow-wrap:anywhere}li.work{border-color:var(--work)}li.wait{border-color:var(--wait)}.meter{height:8px;background:var(--line);margin-top:6px}.meter i{display:block;height:100%;background:var(--work)}</style>
 <h1>Factory swarm</h1><p class="dim">${open.length} open items, ${working} of ${sessions.length} sessions working. Written ${esc(s.at)}.</p>
 ${s.needs_you.length ? `<section class="needs"><b>Needs you</b><ul>${s.needs_you.map((n) => `<li>${n.item ? `<b>${esc(n.item)}</b>: ` : ''}${esc(n.text)}</li>`).join('')}</ul></section>` : ''}
+${s.troubles.length ? `<section class="needs"><b>Failing now</b><ul>${s.troubles.map((t) => `<li>${t.item ? `<b>${esc(t.item)}</b>: ` : ''}${esc(t.text)} <span class="dim">(${esc(t.machine)}, for ${lasted((Date.parse(s.at) - Date.parse(t.since)) / 60000)})</span></li>`).join('')}</ul></section>` : ''}
 <h2>Machines</h2><div class="row">${s.machines.map((m) => `<div class="box ${m.silent_minutes > 15 ? 'silent' : ''}"><b>${esc(m.machine)}</b>${m.primary ? ' (primary)' : ''}<p class="dim">${m.silent_minutes > 15 ? `silent for ${m.silent_minutes} min` : 'connected'} · ${(m.items || []).length} ${(m.items || []).length === 1 ? 'item' : 'items'}</p></div>`).join('')}
 ${s.slots.map((x) => `<div class="box"><b>${esc(x.id)} slots</b><p class="dim">${x.used} of ${x.slots} in use, ${x.waiting} waiting</p><div class="meter"><i style="width:${Math.min(100, Math.round(100 * x.used / (x.slots || 1)))}%"></i></div></div>`).join('')}</div>
 <h2>In flight</h2>${open.length ? `<div class="items">${open.map(card).join('')}</div>` : '<p class="dim">Nothing in flight.</p>'}

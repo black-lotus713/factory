@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // The factory's heartbeat: one round of everything routine, in plain code and without a model (D81). Every machine
-// runs it in a loop. Each step stands alone, so one failing never stops the rest; a failure becomes news once.
+// runs it in a loop. Each step stands alone, so one failing never stops the rest; the owner hears when one
+// starts to fail, now and then while it lasts, and when it works again (troubles.mjs).
 import { appendFileSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { atomicWriteJson, cli, existsSync, factoryDir, homeDir, isPrimary, parseArgs, path, print, readConfig, readFileSync, readJson, str, trustSteps } from './lib/common.mjs';
+import { atomicWriteJson, cli, existsSync, factoryDir, homeDir, isPrimary, parseArgs, path, print, readConfig, readFileSync, readJson, str, trustSteps, now } from './lib/common.mjs';
 import { sha256 } from './lib/fsutil.mjs';
 import { sleep, withLock } from './lib/lock.mjs';
 import { actionsOf, DONE, itemDir, listItems, loadItem, repoOf, sessionsOf } from './item.mjs';
@@ -10,7 +11,7 @@ import { loadSetup } from './setup.mjs';
 import { append, inboxState } from './inbox.mjs';
 import { ATTENTION_STATES as ATTENTION, PROGRESS_STATES as WORKING } from './status.mjs';
 import { healthOf, listAgents, matchAgents, readListing } from './agents.mjs';
-import { beat, machines, mirror, takeAssigned, takeMail, update, DEAD_MIN } from './machines.mjs';
+import { beat, machines, mirror, takeAssigned, takeMail, undelivered, update, DEAD_MIN, SOON_MIN } from './machines.mjs';
 import { tell } from './news.mjs';
 import { wake } from './wake.mjs';
 import { watchItem } from './watch-prs.mjs';
@@ -18,28 +19,42 @@ import { decide } from './ship.mjs';
 import { merge, release } from './act.mjs';
 import { ownerOk, records, specApproved, status } from './gates.mjs';
 import { overlaps } from './overlap.mjs';
-import { cleanup } from './cleanup.mjs';
+import { cleanup, cleanupState, whyKept } from './cleanup.mjs';
+import { failed, forget, keyOf, worked } from './troubles.mjs';
+import { loopChecks } from './check.mjs';
+import { writeView } from './view.mjs';
 import { writeSwarm } from './swarm.mjs';
 import { perform, startArrived } from './remote.mjs';
 import { launch } from './launch.mjs';
 import { pidAlive, processStartTime } from './leases.mjs';
 
 const QUIET_MIN = 20;
+const CHECK_MIN = 5;
+/** A step returns this when it had nothing to try: that says nothing about whether an earlier failure is over. */
+const NOT_TRIED = Symbol('not tried');
 const short = (s) => sha256(String(s)).slice(0, 12);
 
-export async function tick(home, { listing = readListing, wakeSession = wake, launchSession = launch } = {}) {
-  return withLock(path.join(homeDir(home), 'machine', 'tick.lock'), () => round(home, { listing, wakeSession, launchSession }), { timeoutMs: 1000, staleMs: 3 * 3600e3 });
+export async function tick(home, { listing = readListing, wakeSession = wake, launchSession = launch, checks = loopChecks } = {}) {
+  return withLock(path.join(homeDir(home), 'machine', 'tick.lock'), () => round(home, { listing, wakeSession, launchSession, checks }), { timeoutMs: 1000, staleMs: 3 * 3600e3 });
 }
-async function round(home, { listing, wakeSession, launchSession }) {
+async function round(home, { listing, wakeSession, launchSession, checks }) {
   const log = []; const cfg = readConfig(home);
   // The same trouble after a move, or on another machine, is new: the owner hears of it again.
   const where = (id) => { try { return id && `${id}.e${loadItem(home, id).epoch}`; } catch { return id; } };
+  const touched = new Set();
+  // Telling can fail too, when the shared folder is gone. The trouble is written down first, and told once that works again.
+  const note = async (fn) => { try { await fn(); } catch (err) { log.push(`couldn't tell: ${err.code || ''} ${err.message}`); } };
   const step = async (name, fn, item = null) => {
-    try { const r = await fn(); if (r) log.push(`${item ? `${item}: ` : ''}${name}: ${typeof r === 'string' ? r : JSON.stringify(r)}`); return r; } catch (err) {
+    const scope = where(item); touched.add(keyOf(scope, name)); let r;
+    try { r = await fn(); } catch (err) {
       log.push(`${item ? `${item}: ` : ''}${name} FAILED: ${err.code || ''} ${err.message}`);
-      await tell(home, { kind: 'trouble', item, text: `${name}: ${err.message}`, needs_you: true, key: `trouble:${cfg.machine}:${where(item)}:${name}:${err.code || short(err.message)}:${new Date().toISOString().slice(0, 10)}` });
+      await note(() => failed(home, { item, scope, step: name, text: `${name}: ${err.message}`, sig: err.code || err.message }));
       return null;
     }
+    if (r === NOT_TRIED) return null;
+    if (r) log.push(`${item ? `${item}: ` : ''}${name}: ${typeof r === 'string' ? r : JSON.stringify(r)}`);
+    await note(() => worked(home, { scope, step: name }));
+    return r;
   };
   await step('heartbeat', () => { beat(home); });
   if (cfg.share) {
@@ -73,28 +88,59 @@ async function round(home, { listing, wakeSession, launchSession }) {
       return r.done.length ? `${r.done.length} handled` : null;
     });
     if (isPrimary(cfg)) await step('trust', async () => { for (const m of machines(home)) for (const u of m.untrusted || []) await tell(home, { kind: 'untrusted', text: `${m.machine} can't start sessions for ${u.repo} yet: there, ${trustSteps(u.dir)}`, needs_you: true, key: `untrusted:${m.machine}:${u.repo}:${u.dir}` }); });
-    if (isPrimary(cfg)) await step('machines', async () => { for (const m of machines(home)) if (m.silent_minutes > DEAD_MIN && m.items?.length) await tell(home, { kind: 'silent', text: `${m.machine} has been silent for over ${DEAD_MIN} minutes with ${m.items.join(', ')}: move them?`, needs_you: true, key: `silent:${m.machine}:${m.at}` }); });
+    if (isPrimary(cfg)) await step('machines', () => silent(home, cfg));
     else await step('update', () => { const u = update(home); return u.updated ? `now on factory ${u.version}` : null; });
   }
+  await step('checks', async () => {
+    const file = path.join(homeDir(home), 'machine', 'checks.json'); if (Date.now() - Date.parse(readJson(file, {}).at ?? 0) < CHECK_MIN * 60000) return NOT_TRIED;
+    const all = await checks(home); atomicWriteJson(file, { at: now() });
+    for (const c of all) await (c.ok ? worked(home, { step: `check ${c.name}` }, { rounds: 1 }) : failed(home, { step: `check ${c.name}`, kind: 'check', sig: c.fix, text: `${cfg.machine} can't do its work: ${c.why}. To fix it: ${c.fix}`, back: `${cfg.machine}: ${c.name} is fine again` }));
+    await forget(home, (t) => t.kind === 'check' && !all.some((c) => t.step === `check ${c.name}`));
+    return null;
+  });
   const mine = listItems(home).filter((i) => i.machine === cfg.machine);
   const open = mine.filter((i) => !DONE.includes(i.state));
   let agents = null;
   if (open.some((i) => sessionsOf(home, i.id).some((x) => x.id))) await step('sessions', () => { agents = listAgents(listing()); });
   for (const it of open) {
     const id = it.id;
-    await step('coordinator', async () => { const n = await startArrived(home, it, { launchSession }); if (!n) return null; await tell(home, { kind: 'started', item: id, text: `${n} started on ${cfg.machine}` }); return `started ${n}`; }, id);
+    await step('coordinator', async () => { const n = await startArrived(home, it, { launchSession }); if (!n) return it.taken && !sessionsOf(home, id).some((s) => s.role === 'coordinator' && s.id) ? NOT_TRIED : null; await tell(home, { kind: 'started', item: id, text: `${n} started on ${cfg.machine}` }); return `started ${n}`; }, id);
     await step('approvals', () => passOnApprovals(home, id), id);
     if (agents) await step('wake', () => wakeWhere(home, it, agents, wakeSession), id);
     await step('PRs', async () => { const c = await watchItem(home, id, async (cs) => { for (const x of cs) await toCoordinator(home, id, `${x.repo} PR ${x.pr}: ${x.text}`, wakeSession); }); return c.length ? `${c.length} changes` : null; }, id);
     await step('shipping', () => advance(home, id, wakeSession), id);
   }
   await step('overlaps', async () => { for (const o of overlaps(home).filter((x) => x.same_lines)) await tell(home, { kind: 'overlap', text: `${o.items.join(' and ')} change the same lines of ${o.repo} ${o.file}`, key: `overlap:${o.repo}:${o.file}:${o.items}` }); });
-  for (const it of listItems(home).filter((i) => i.machine === cfg.machine && i.state === 'shipped' && !actionsOf(home, i.id).some((a) => a.action === 'cleanup'))) {
-    await step('cleanup', async () => { const r = cleanup(home, it.id, { listing }); if (r.kept.length) await tell(home, { kind: 'cleanup', item: it.id, text: `kept ${r.kept.length} things that exist only here (${r.kept[0].why})`, key: `kept:${it.id}` }); return r.removed.length ? `${r.removed.length} removed` : null; }, it.id);
+  for (const it of listItems(home).filter((i) => i.machine === cfg.machine && i.state === 'shipped')) {
+    const c = cleanupState(home, it.id);
+    if (c.due) await step('cleanup', () => tidy(home, it.id, listing), it.id);
+    else if (!c.done) touched.add(keyOf(where(it.id), 'cleanup')); // between two tries
   }
-  for (const it of mine) await step('mirror', () => { mirror(home, loadItem(home, it.id)); }, it.id);
+  for (const it of mine) await step('mirror', () => { const i = loadItem(home, it.id); mirror(home, i); writeView(home, i); }, it.id);
+  // What nobody tries any more isn't failing any more: the item moved, or is done. Waking waits for the listing, so it stays.
+  await note(() => forget(home, (t) => !['check', 'silent'].includes(t.kind) && !touched.has(t.key) && !(t.step === 'wake' && open.some((i) => t.key === keyOf(where(i.id), 'wake')))));
   await step('swarm', () => { writeSwarm(home); });
   return log;
+}
+
+/** Machines not heard from: soon when something waits for them, later when they only have items. */
+async function silent(home, cfg) {
+  const all = machines(home).filter((m) => m.machine !== cfg.machine);
+  for (const m of all) {
+    const mail = m.silent_minutes > SOON_MIN ? undelivered(home, m.machine) : []; const dead = m.silent_minutes > DEAD_MIN && m.items?.length > 0; const name = `${m.machine} silent`;
+    if (!mail.length && !dead) { await worked(home, { step: name }, { rounds: 1 }); continue; }
+    await failed(home, { step: name, kind: 'silent', sig: `${dead} ${mail.map((x) => x.file)}`, back: `${m.machine} is heard from again`,
+      text: `${m.machine} has been silent for ${m.silent_minutes} minutes${m.items?.length ? `, with ${m.items.join(', ')}` : ''}.${mail.length ? ` Waiting for it: ${mail.map((x) => x.what).join(', ')}.` : ''}${dead ? ' Move its items?' : ''}` });
+  }
+  await forget(home, (t) => t.kind === 'silent' && !all.some((m) => t.step === `${m.machine} silent`));
+}
+
+/** Clean up a shipped item, and say what is kept and why whenever that changes. */
+async function tidy(home, id, listing) {
+  const r = cleanup(home, id, { listing });
+  if (r.gave_up) await tell(home, { kind: 'cleanup', item: id, text: `cleanup stopped trying, and still keeps ${r.kept.length}: ${whyKept(r.kept)}. Once that is solved: cleanup.mjs ${id}`, needs_you: true });
+  else if (r.changed && r.kept.length) await tell(home, { kind: 'cleanup', item: id, text: `cleanup kept ${r.kept.length} for now: ${whyKept(r.kept)}. It looks again by itself` });
+  return [r.removed.length && `${r.removed.length} removed`, r.stopped?.length && `stopped ${r.stopped.join(', ')}`].filter(Boolean).join(', ') || null;
 }
 
 /** Put a line in the coordinator's inbox and wake it; with no coordinator it becomes news. */
@@ -188,7 +234,7 @@ async function advance(home, id, wakeSession) {
       const mineLog = actionsOf(home, id).filter((a) => a.repo === r.name && a.name === rel.name);
       if (mineLog.some((a) => a.action === 'release')) continue;
       // A failed release is the owner's to look at; it isn't tried again by itself.
-      if (mineLog.at(-1)?.action === 'release-failed') return out.join(', ') || null;
+      if (mineLog.at(-1)?.action === 'release-failed') return out.join(', ') || NOT_TRIED;
       try { await release(home, id, { by: 'tick', repo: r.name, name: rel.name }); out.push(`released ${r.name} to ${rel.name}`); await tell(home, { kind: 'released', item: id, text: `released ${r.name} to ${rel.name}` }); } catch (err) {
         if (err.code !== 'OWNER_FIRST') throw err;
         await tell(home, { kind: 'release', item: id, text: `${err.message}`, needs_you: true, key: `release:${id}:${r.name}:${rel.name}` });
@@ -227,7 +273,7 @@ export function logTo(file, line, max = 5 * 1024 * 1024) {
 export async function loop(home, { every = 60, say = print, round: one = tick, stamp = codeStamp, rounds = Infinity } = {}) {
   const other = otherLoop(home);
   if (other) { say(`already running (process ${other.pid})`); return 0; }
-  atomicWriteJson(loopFile(home), { pid: process.pid, started: processStartTime(process.pid) });
+  atomicWriteJson(loopFile(home), { pid: process.pid, started: processStartTime(process.pid), path: process.env.PATH ?? process.env.Path });
   const code = stamp(); say(`loop started (process ${process.pid})`);
   for (let n = 0; n < rounds; n++) {
     try { for (const l of await one(home)) say(l); } catch (err) { say(`tick FAILED: ${err.code || ''} ${err.message}`); }
