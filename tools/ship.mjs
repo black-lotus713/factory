@@ -3,8 +3,9 @@
 //   worker  something isn't proven or passed yet
 //   owner   it is consequential, or a repo hasn't opted in to automatic shipping
 //   ship    every rule proven, every gate passed on these exact commits, nothing consequential
+// Once it is over, the command says so instead: shipped, closed, or cancelled.
 import { changedFiles, cli, globMatch, parseArgs, print, str } from './lib/common.mjs';
-import { actionsOf, baseOf, heads, loadItem, subjectOf } from './item.mjs';
+import { actionsOf, baseOf, DONE, heads, loadItem, subjectOf } from './item.mjs';
 import { loadSetup } from './setup.mjs';
 import { ownerApproved, records, specApproved, specData, status } from './gates.mjs';
 
@@ -40,6 +41,15 @@ export function decide(home, id) {
   return reasons.length ? { action: 'owner', subject: sub, reasons, consequential: cons } : { action: 'ship', subject: sub, reasons: ['every rule is proven and nothing is consequential'], consequential: [] };
 }
 
+/** What to tell someone who asks: the decision, or how it ended. Only for showing: act.mjs and the tick use decide(). */
+export function answer(home, id) {
+  const item = loadItem(home, id);
+  if (!DONE.includes(item.state)) return decide(home, id);
+  const log = actionsOf(home, id); const merges = item.repos.map((r) => log.find((a) => a.action === 'merge' && a.repo === r.name)).filter(Boolean);
+  const reasons = [...merges.map((m) => `${m.repo} merged into ${m.target} as ${String(m.merged).slice(0, 12)}`), ...log.filter((a) => a.action === 'release').map((a) => `${a.repo} released to ${a.name}`)];
+  return { action: item.state, subject: merges.length ? merges.map((m) => `${m.repo}@${m.sha}`).join(',') : null, reasons: reasons.length ? reasons : [`it is ${item.state}, and nothing was merged`], consequential: [] };
+}
+
 /** Which yes of the owner's the item waits for, as the tick tells them by itself: spec, ship, release:<name>, or null. */
 export function ownerWait(home, id) {
   if (!specApproved(home, id).ok) return status(home, id, 'spec').passed ? 'spec' : null;
@@ -57,7 +67,7 @@ export function ownerWait(home, id) {
 
 cli(import.meta.url, 'ship', async (argv) => {
   const { pos: [id], flags } = parseArgs(argv);
-  if (!id) { console.error('usage: ship.mjs <item> [--home H]   prints what happens to it next: worker, owner, or ship'); return 2; }
+  if (!id) { console.error('usage: ship.mjs <item> [--home H]   prints what happens to it next: worker, owner, or ship, or that it is over'); return 2; }
   const far = (await import('./view.mjs')).remoteView(str(flags.home), id);
-  print(far ? { ...far.ship, mirror: far.mirror } : decide(str(flags.home), id)); return 0;
+  print(far ? { ...far.ship, mirror: far.mirror } : answer(str(flags.home), id)); return 0;
 });

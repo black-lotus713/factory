@@ -172,3 +172,22 @@ test('an item on another machine: the primary shows the same subject and answer,
     const v = path.join(share, 'items/m/lap.e1/view.json'); writeFileSync(v, JSON.stringify({ ...json(v), at: ago(50) })); s = status(); assert.equal(s.mirror.stale, true); assert.match(s.mirror.note, /STALE: lap last wrote this 50 minutes ago/); assert.equal(ship().mirror.stale, true);
   } finally { w.done(); }
 });
+
+test('a shipped item says so, with the commits its gates passed, also once its branches are gone and from another machine', async () => {
+  const w = await world();
+  try {
+    const { T, home } = w; const { home2, share } = twoMachines(w); const w2 = { ...w, home: home2 }; const it = await T.item.createItem(home, 'd', { title: 'D', repos: ['api'], machine: 'lap' }); T.machines.assign(home, it); const sync = () => T.tick.tick(home2, quiet);
+    await sync(); writeSpec(w2, 'd'); await approveSpec(w2, 'd'); await buildIn(w2, 'd', 'api', GOOD.api); await passCommit(w2, 'd'); const sub = T.gates.subject(home2, 'd', 'commit'); w.setAgents((a) => a.forEach((x) => { x.status = 'stopped'; })); await sync();
+    assert.equal(T.item.loadItem(home2, 'd').state, 'shipped'); assert.equal(T.item.heads(T.item.loadItem(home2, 'd')).api, null, 'cleanup took the branch');
+    const show = (h, tool, ...a) => { const r = run(w, tool, ...a, '--home', h); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
+    for (const h of [home2, home]) {
+      const g = show(h, 'gates.mjs', 'status', 'd'); for (const k of ['spec', 'commit', 'proof']) assert.equal(g[k].passed, true, `${k}: ${g[k].why}`); assert.equal(g.commit.subject, sub);
+      const s = show(h, 'ship.mjs', 'd'); assert.equal(s.action, 'shipped'); assert.equal(s.subject, sub); assert.match(s.reasons[0], /^api merged into main as [0-9a-f]{12}$/);
+    }
+    // For showing only: what acts on the item still sees no proven work.
+    assert.equal(T.ship.decide(home2, 'd').action, 'worker');
+    // A finished item's view from an older version is written again.
+    const v = path.join(share, 'items/d/lap.e1/view.json'); const old = json(v); writeFileSync(v, JSON.stringify({ ...old, basis: old.basis.slice(2), ship: { action: 'worker' } })); await sync(); assert.equal(json(v).ship.action, 'shipped');
+    await T.item.createItem(home, 'e', { title: 'E', repos: ['api'] }); await T.item.setState(home, 'e', 'closed'); const e = show(home, 'ship.mjs', 'e'); assert.equal(e.action, 'closed'); assert.match(e.reasons[0], /nothing was merged/);
+  } finally { w.done(); }
+});
